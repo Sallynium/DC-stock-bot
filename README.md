@@ -1,0 +1,90 @@
+# StockMaster Bot 📈
+
+Discord 智能股市分析與精準觸價通知機器人 — 專為台股投資人打造。
+
+四維一體核心功能：
+
+| 模組 | 功能 | 觸發方式 |
+|------|------|----------|
+| A | 盤中即時觸價與技術面監控 (MA 跌破 / KD 黃金交叉 / 目標價) | 交易日 09:00–13:30 每 5 分鐘自動掃描 |
+| B | 盤後高密度法人籌碼日報 (Embed 卡片) | 交易日 15:30 自動推送 |
+| C | Gemini AI 股評大師 (漲跌因果 / 營收健檢 / 市場情緒) | 日報按鈕或 Slash Commands |
+| D | 互動式 UI (Discord Buttons，重啟後仍可響應) | 附掛於日報訊息下方 |
+
+## Slash Commands
+
+| 指令 | 說明 |
+|------|------|
+| `/alert_price <代號> <漲破/跌破> <目標價>` | 建立觸價監控 |
+| `/alert_indicator <代號> <KD交叉/跌破均線> [參數]` | 建立技術指標監控 (跌破均線需指定 MA 長度，如 20) |
+| `/alert_list` / `/alert_remove <id>` | 查看 / 刪除監控規則 |
+| `/track_add <代號>` | 將個股加入本頻道盤後日報清單 |
+| `/track_remove <代號>` / `/track_list` | 管理追蹤清單 |
+| `/report_now <代號>` | 立即手動產生日報 (測試用) |
+| `/why <代號>` | AI 分析今日漲跌因果 |
+| `/revenue <代號>` | AI 診斷月營收動能 |
+| `/sentiment <代號>` | AI 量化市場多空情緒 |
+
+## 技術棧
+
+- Python 3.10+ / 全異步架構 (asyncio)
+- discord.py v2 (Application Commands + Component Views + DynamicItem 持久按鈕)
+- PostgreSQL + SQLAlchemy async (本地開發自動 fallback SQLite)
+- FinMind API (籌碼/營收/新聞) + yfinance (盤中 5 分 K)
+- Google GenAI SDK (`google-genai`, gemini-2.5-flash/pro)
+- APScheduler (Asia/Taipei Cron)
+
+## 本地開發
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate        # Windows
+pip install -r requirements.txt
+copy .env.example .env         # 填入 DISCORD_TOKEN / FINMIND_API_KEY / GEMINI_API_KEY
+python bot.py
+```
+
+未設定 `DATABASE_URL` 時自動使用本地 SQLite (`stockbot.db`)，方便開發測試。
+
+## Zeabur 部署
+
+1. 將本 repo 推上 GitHub，於 Zeabur 建立服務 (自動偵測 Dockerfile)。
+2. 加入 PostgreSQL 服務，取得連接字串。
+3. 在控制台配置環境變數 (見 `.env.example`)：
+   - `DISCORD_TOKEN`、`FINMIND_API_KEY`、`GEMINI_API_KEY`
+   - `DATABASE_URL=postgresql+asyncpg://user:password@host:port/database` (注意 `+asyncpg` 前綴)
+   - `TZ=Asia/Taipei` (極其重要)
+4. 部署後 Bot 24 小時常駐，排程任務自動生效。
+
+## Discord Bot 建立要點
+
+1. 前往 [Discord Developer Portal](https://discord.com/developers/applications) 建立 Application → Bot，複製 Token。
+2. OAuth2 → URL Generator：勾選 `bot` + `applications.commands`，權限至少需要
+   `Send Messages`、`Embed Links`、`Mention Everyone`(用於強制標記)。
+3. 用產生的 URL 邀請 Bot 進伺服器。
+
+## 穩健性設計 (PRD 第 6 節)
+
+- **429 速率限制**：FinMind 請求內建指數型退避重試 (2s → 4s → 8s...)，絕不對證交所 Raw Scraping。
+- **斷線自動重連**：`bot.run(reconnect=True)` + `on_ready` 排程器自我修復檢查。
+- **Gemini 空值安全閥**：無新聞時自動注入「純量價籌碼數理解析」指令，防止幻覺。
+
+## 專案結構
+
+```
+bot.py                  # 入口：Bot + APScheduler 排程註冊
+config.py               # 環境變數統一讀取 (含 fallback)
+db/
+  models.py             # users_config / tracked_tickers / alert_rules
+  session.py            # SQLAlchemy 異步引擎
+services/
+  indicators.py         # MA / KD 純數值計算 (與資料取得完全分離)
+  finmind.py            # FinMind 異步客戶端 (指數退避)
+  market.py             # yfinance 盤中 5 分 K 快照
+  gemini_ai.py          # Gemini 三大角色 Prompt 引擎
+  context_builder.py    # 模組 C Context Vector 構建
+cogs/
+  alerts.py             # 模組 A：觸價/指標監控
+  daily_report.py       # 模組 B：盤後日報
+  ai_analysis.py        # 模組 C：AI 分析 + 持久化按鈕
+```

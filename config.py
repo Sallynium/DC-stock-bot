@@ -1,0 +1,33 @@
+"""全域設定：統一以 os.getenv() 安全讀取環境變數，並提供 Fallback 機制。"""
+import os
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Discord 憑證
+DISCORD_TOKEN: str = os.getenv("DISCORD_TOKEN", "")
+COMMAND_PREFIX: str = os.getenv("COMMAND_PREFIX", "/")
+
+# 金融數據與 AI 金鑰
+FINMIND_API_KEY: str = os.getenv("FINMIND_API_KEY", "")
+GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
+FUGLE_API_KEY: str = os.getenv("FUGLE_API_KEY", "")  # 選填備用行情接口
+
+# 資料庫連線：Zeabur PostgreSQL；本地開發 fallback 至 SQLite
+DATABASE_URL: str = os.getenv(
+    "DATABASE_URL", "sqlite+aiosqlite:///stockbot.db"
+)
+
+# Gemini 模型
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+# 全局時區 (金融交易時間強依賴)
+TZ_NAME: str = os.getenv("TZ", "Asia/Taipei")
+TAIPEI_TZ = ZoneInfo(TZ_NAME)
+
+# 交易時段參數 (台股)
+MARKET_OPEN_HOUR = 9
+MARKET_CLOSE_HOUR = 13
+MARKET_CLOSE_MINUTE = 30

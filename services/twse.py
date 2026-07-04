@@ -96,6 +96,41 @@ async def fetch_per_snapshot() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+async def fetch_stock_day_all() -> pd.DataFrame:
+    """全市場最新交易日收盤行情快照 (STOCK_DAY_ALL)。
+
+    回傳欄位：stock_id / name / close / change_pct / volume / date (ISO)。
+
+    注意：此 OpenAPI 端點固定回傳「最新一個交易日」，不支援 date 參數查詢
+    歷史快照（實測帶入歷史日期查詢仍回傳最新資料，參數被忽略）。因此無法
+    比照 fetch_t86_days 往回收集歷史全市場快照；需要歷史資料的場景
+    (/rank_breakout 的 5 日均量) 改採全市場粗篩 + FinMind 個股級精篩。
+    """
+    data = await _get_json(f"{OPENAPI_BASE}/exchangeReport/STOCK_DAY_ALL")
+    if not isinstance(data, list) or not data:
+        return pd.DataFrame()
+    rows = []
+    for item in data:
+        close = _to_num(item.get("ClosingPrice"))
+        change = _to_num(item.get("Change"))
+        volume = _to_num(item.get("TradeVolume"))
+        if close is None or change is None or volume is None:
+            continue
+        prev_close = close - change
+        change_pct = (change / prev_close * 100) if prev_close else 0.0
+        rows.append(
+            {
+                "stock_id": str(item.get("Code", "")).strip(),
+                "name": str(item.get("Name", "")).strip(),
+                "close": close,
+                "change_pct": change_pct,
+                "volume": volume,
+                "date": _roc_to_iso(str(item.get("Date", ""))),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 async def fetch_t86(day: date) -> pd.DataFrame:
     """指定交易日的全市場 (上市) 三大法人買賣超日報 (T86)。
 

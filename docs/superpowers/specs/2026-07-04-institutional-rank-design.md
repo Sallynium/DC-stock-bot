@@ -34,16 +34,17 @@
 沿用既有 `_get_json`（含指數退避重試）與 ROC 日期轉換慣例。
 
 ```python
-async def fetch_stock_day_all(day: date) -> pd.DataFrame:
-    """全市場單日收盤行情快照 (STOCK_DAY_ALL)。
+async def fetch_stock_day_all() -> pd.DataFrame:
+    """全市場最新交易日收盤行情快照 (STOCK_DAY_ALL)。
+
     回傳欄位：stock_id / name / close / change_pct / volume / date。
     change_pct 由 STOCK_DAY_ALL 的絕對價差 Change 換算：
     change_pct = Change / (Close - Change) * 100。
-    """
 
-async def fetch_stock_day_all_days(need: int, max_back: int = 12) -> list[tuple[str, pd.DataFrame]]:
-    """往回收集最近 need 個交易日的全市場快照（最新在前），供 5 日均量運算。
-    與 fetch_t86_days 相同的向前逐日探測 + 1.5s 禮貌延遲模式。
+    注意：此 OpenAPI 端點固定回傳「最新一個交易日」，不支援 date 參數查詢
+    歷史快照（實測 ?date=20260701 仍回傳最新日期資料，參數被忽略）。
+    因此無法比照 fetch_t86_days 往回收集歷史全市場快照；/rank_breakout
+    的 5 日均量改採兩段式作法，見下方服務層設計。
     """
 
 async def fetch_qfiis(day: date) -> pd.DataFrame:
@@ -89,7 +90,7 @@ async def run_rank(rank_type: str) -> RankResult: ...  # value/momentum/dividend
 ### `/rank_join`：外資+投信同步買超 Top 10
 
 1. 併發取得：`get_universe()`、今日 `fetch_t86(today)`、今日
-   `fetch_stock_day_all(today)`。
+   `fetch_stock_day_all()`。
 2. 過濾至股票池內、且 `foreign_net > 0 AND trust_net > 0`（與既有 momentum
    策略的「雙同步買超」邏輯一致）。
 3. 張數 = `(foreign_net + trust_net) / 1000`；
@@ -101,9 +102,8 @@ async def run_rank(rank_type: str) -> RankResult: ...  # value/momentum/dividend
 
 ### `/rank_ratio`：外資持股比例日增幅 Top 10（市值 < 100 億）
 
-1. 併發取得：`get_universe()`、今日 `fetch_qfiis(today)`、前一交易日
-   `fetch_qfiis`（用 `fetch_qfiis_days(need=2)` 取得兩天）、今日
-   `fetch_stock_day_all(today)`。
+1. 併發取得：`get_universe()`、`fetch_qfiis_days(need=2)`（今日 + 前一交易日
+   兩天）、今日 `fetch_stock_day_all()`。
 2. 市值 = `shares_outstanding × ClosingPrice`；篩選市值 < 100 億元。
 3. Δ比例（百分點）= 今日 `foreign_ratio` − 前一日 `foreign_ratio`。
 4. 依 Δ比例 descending 排序，取前 10。
@@ -113,11 +113,22 @@ async def run_rank(rank_type: str) -> RankResult: ...  # value/momentum/dividend
 
 ### `/rank_breakout`：帶量突破 Top 10
 
-1. 取得 `get_universe()` + `fetch_stock_day_all_days(need=6)`（今日 + 前 5 日）。
-2. 5 日均量 = 前 5 日（不含今日）volume 平均。
-3. 量增倍數 = 今日 volume ÷ 5 日均量；漲幅% 取今日快照的 `change_pct`。
-4. 篩選：量增倍數 > 3 AND 漲幅% > 3；依量增倍數 descending 排序，取前 10。
-5. facts 範例：`"今日成交量為 5 日均量的 4.2 倍"`、`"今日漲幅 +6.8%"`。
+`fetch_stock_day_all()` 只回傳最新一個交易日（OpenAPI 不支援歷史 date
+查詢，見上方 twse.py 函式註解），無法比照 `fetch_t86_days` 往回收集 5 日
+全市場快照。改採與既有 `_screen_value`/`_screen_momentum` 相同的「全市場
+粗篩 + 個股級精篩」兩段式作法：
+
+1. **第一階段（全市場，零額外請求）**：`get_universe()` + 今日
+   `fetch_stock_day_all()`，篩選股票池內、今日 `change_pct > 3` 的標的，
+   依 `change_pct` descending 排序，取前 `MAX_DEEP_CHECK`（30）檔進入第二階段。
+2. **第二階段（個股級，併發閘門 `CONCURRENCY=3`，與 screener.py 一致）**：
+   對每檔候選呼叫既有 `finmind.fetch_daily_price(ticker, days=10)`，取歷史
+   日 K；按日期排序後，若資料筆數 < 6（不足 5 日均量 + 今日）則捨棄；
+   5 日均量 = 排除最新一筆（今日）後、往前 5 筆 volume 的平均；
+   量增倍數 = 今日 `fetch_stock_day_all()` 的 volume ÷ 5 日均量。
+3. 篩選：量增倍數 > 3（`change_pct > 3` 已於第一階段篩過）；依量增倍數
+   descending 排序，取前 10。
+4. facts 範例：`"今日成交量為 5 日均量的 4.2 倍"`、`"今日漲幅 +6.8%"`。
 
 ### 快取與併發
 

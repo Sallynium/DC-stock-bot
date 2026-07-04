@@ -6,3 +6,4 @@ stockbot.db
 venv/
 *.log
 .pytest_cache/
+.worktrees/

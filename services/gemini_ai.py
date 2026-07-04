@@ -40,6 +40,21 @@ SYSTEM_PROMPTS = {
 }
 
 
+FILTER_SYSTEM_PROMPT = (
+    "你是一位頂尖的基金經理人。使用者會提供一份已通過量化因子初選的台股候選清單，"
+    "內含每一檔的籌碼、技術與基本面關鍵數據。"
+    "請根據籌碼集中度、產業前景趨勢與技術面位階進行多維度綜合評估，"
+    "精選出最具爆發力或最穩健的 3 檔「今日推薦股」（若候選不足 3 檔則全數分析）。"
+    "嚴禁推薦清單以外的股票、嚴禁虛構清單中不存在的數據。"
+    "每一檔輸出格式嚴格遵守：\n"
+    "【股票代號 股票名稱】\n"
+    "推薦指數：⭐⭐⭐⭐⭐（1~5 顆星）\n"
+    "獲選核心理由：（從籌碼面、技術面、基本面各點出一個非選不可的關鍵數據）\n"
+    "風險提示：（高手最看重風險，點出防守價位或潛在利空）\n"
+    "全文控制在 900 字以內，嚴禁廢話。"
+)
+
+
 def _get_client() -> genai.Client:
     global _client
     if _client is None:
@@ -67,3 +82,25 @@ async def analyze(kind: str, context: str) -> str:
     except Exception:
         logger.exception("Gemini API 呼叫失敗 (kind=%s)", kind)
         return "⚠️ AI 分析引擎暫時無法回應，請稍後再試。"
+
+
+async def pick_three(context: str) -> str:
+    """基金經理人三強決選：從量化初篩候選清單中精選 3 檔 (模組 E)。
+
+    使用 GEMINI_FILTER_MODEL (預設 gemini-2.5-pro)：
+    多檔橫向比較的推理負載遠高於單股分析，值得用 Pro 級模型。
+    """
+    try:
+        response = await _get_client().aio.models.generate_content(
+            model=config.GEMINI_FILTER_MODEL,
+            contents=context,
+            config=types.GenerateContentConfig(
+                system_instruction=FILTER_SYSTEM_PROMPT,
+                temperature=0.4,
+            ),
+        )
+        text = (response.text or "").strip()
+        return text or "⚠️ Gemini 回傳空白內容，請稍後再試。"
+    except Exception:
+        logger.exception("Gemini 三強決選呼叫失敗")
+        return "⚠️ AI 決選引擎暫時無法回應，請稍後再試。"

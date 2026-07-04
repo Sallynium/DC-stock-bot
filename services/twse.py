@@ -1,0 +1,157 @@
+"""證交所 (TWSE) 官方數據異步客戶端 — 選股引擎的全市場快照來源。
+
+FinMind 免費版不開放「全市場單日快照」查詢 (Sponsor 專屬)，
+因此模組 E 的第一階段初篩改走證交所：
+  1. OpenAPI (openapi.twse.com.tw)：官方文件化 API，本益比/殖利率/淨值比全表。
+  2. rwd JSON 接口 (www.twse.com.tw/rwd)：三大法人買賣超日報 (T86)。
+     為結構化 JSON 接口而非網頁爬蟲；本模組每日最多呼叫個位數次、
+     帶指數退避，符合 PRD 第 6 節對數據源的禮貌性要求。
+
+注意：涵蓋範圍為「上市」個股；上櫃 (TPEx) 暫不納入初篩。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import ssl
+from datetime import date, timedelta
+from typing import Any
+
+import aiohttp
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+OPENAPI_BASE = "https://openapi.twse.com.tw/v1"
+RWD_BASE = "https://www.twse.com.tw/rwd/zh"
+MAX_RETRIES = 3
+BASE_BACKOFF_SECONDS = 2.0
+
+# Python 3.13 起 SSL 預設啟用 VERIFY_X509_STRICT，
+# 而證交所憑證缺少 Subject Key Identifier 會被拒絕；
+# 此處僅關閉「嚴格模式」，憑證鏈驗證與主機名檢查全部保留。
+_SSL_CTX = ssl.create_default_context()
+_SSL_CTX.verify_flags &= ~ssl.VERIFY_X509_STRICT
+
+_HEADERS = {"User-Agent": "StockMasterBot/1.0 (Discord stock assistant)"}
+
+
+async def _get_json(url: str, params: dict[str, Any] | None = None) -> Any:
+    """帶退避重試的 GET，回傳解析後 JSON (失敗時為 None)。"""
+    for attempt in range(MAX_RETRIES):
+        try:
+            async with aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(ssl=_SSL_CTX), headers=_HEADERS
+            ) as session:
+                async with session.get(
+                    url, params=params, timeout=aiohttp.ClientTimeout(total=60)
+                ) as resp:
+                    resp.raise_for_status()
+                    return await resp.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
+            logger.warning("TWSE 請求異常 (%s): %s，%.1fs 後重試", url, exc, sleep_for)
+            await asyncio.sleep(sleep_for)
+    logger.error("TWSE %s 重試 %d 次後仍失敗", url, MAX_RETRIES)
+    return None
+
+
+def _roc_to_iso(roc: str) -> str:
+    """民國日期字串 (如 1150701) → ISO (2026-07-01)。"""
+    roc = roc.strip()
+    if len(roc) == 7 and roc.isdigit():
+        return f"{int(roc[:3]) + 1911}-{roc[3:5]}-{roc[5:7]}"
+    return roc
+
+
+def _to_num(value: Any) -> float | None:
+    """證交所數字字串 (含千分位逗號/空值) → float。"""
+    text = str(value).replace(",", "").strip()
+    if not text or text in ("--", "N/A"):
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+async def fetch_per_snapshot() -> pd.DataFrame:
+    """全市場 (上市) 最新本益比/殖利率/股價淨值比快照 (BWIBBU_ALL)。
+
+    回傳欄位：stock_id / PER / PBR / dividend_yield / date (ISO)。
+    """
+    data = await _get_json(f"{OPENAPI_BASE}/exchangeReport/BWIBBU_ALL")
+    if not isinstance(data, list) or not data:
+        return pd.DataFrame()
+    rows = [
+        {
+            "stock_id": str(item.get("Code", "")).strip(),
+            "PER": _to_num(item.get("PEratio")),
+            "PBR": _to_num(item.get("PBratio")),
+            "dividend_yield": _to_num(item.get("DividendYield")),
+            "date": _roc_to_iso(str(item.get("Date", ""))),
+        }
+        for item in data
+    ]
+    return pd.DataFrame(rows)
+
+
+async def fetch_t86(day: date) -> pd.DataFrame:
+    """指定交易日的全市場 (上市) 三大法人買賣超日報 (T86)。
+
+    回傳欄位：stock_id / foreign_net / trust_net (單位：股)；
+    非交易日回傳空表。
+    """
+    payload = await _get_json(
+        f"{RWD_BASE}/fund/T86",
+        params={
+            "date": day.strftime("%Y%m%d"),
+            "selectType": "ALLBUT0999",  # 全部 (不含權證/牛熊證)
+            "response": "json",
+        },
+    )
+    if not payload or payload.get("stat") != "OK":
+        return pd.DataFrame()
+
+    fields: list[str] = payload.get("fields", [])
+    try:
+        idx_code = fields.index("證券代號")
+        idx_foreign = next(
+            i for i, f in enumerate(fields)
+            if "外陸資買賣超股數" in f or f == "外資買賣超股數"
+        )
+        idx_trust = fields.index("投信買賣超股數")
+    except (ValueError, StopIteration):
+        logger.error("T86 欄位結構變更，實際欄位：%s", fields)
+        return pd.DataFrame()
+
+    rows = []
+    for row in payload.get("data", []):
+        foreign_net = _to_num(row[idx_foreign])
+        trust_net = _to_num(row[idx_trust])
+        if foreign_net is None or trust_net is None:
+            continue
+        rows.append(
+            {
+                "stock_id": str(row[idx_code]).strip(),
+                "foreign_net": foreign_net,
+                "trust_net": trust_net,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+async def fetch_t86_days(need: int, max_back: int = 12) -> list[tuple[str, pd.DataFrame]]:
+    """往回收集最近 need 個交易日的 T86 日報 (最新在前)。"""
+    days: list[tuple[str, pd.DataFrame]] = []
+    probe = date.today()
+    for _ in range(max_back):
+        if len(days) >= need:
+            break
+        df = await fetch_t86(probe)
+        if not df.empty:
+            days.append((probe.isoformat(), df))
+        # 禮貌性間隔，避免對證交所連續密集請求
+        await asyncio.sleep(1.5)
+        probe -= timedelta(days=1)
+    return days

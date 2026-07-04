@@ -22,13 +22,25 @@ MAX_RETRIES = 5
 BASE_BACKOFF_SECONDS = 2.0
 
 
-async def _request(dataset: str, data_id: str, start_date: str, end_date: str | None = None) -> pd.DataFrame:
-    """帶指數退避的 FinMind 請求，回傳 DataFrame (失敗時為空表)。"""
+async def _request(
+    dataset: str,
+    data_id: str | None,
+    start_date: str,
+    end_date: str | None = None,
+    timeout_seconds: float = 30,
+) -> pd.DataFrame:
+    """帶指數退避的 FinMind 請求，回傳 DataFrame (失敗時為空表)。
+
+    data_id 為 None 時不帶該參數 → 回傳全市場數據。
+    注意：多數 dataset 的全市場查詢為 Sponsor 等級專屬 (免費版回 400)，
+    免費版僅 TaiwanStockInfo 等少數 dataset 可用。
+    """
     params: dict[str, Any] = {
         "dataset": dataset,
-        "data_id": data_id,
         "start_date": start_date,
     }
+    if data_id:
+        params["data_id"] = data_id
     if end_date:
         params["end_date"] = end_date
     if config.FINMIND_API_KEY:
@@ -37,7 +49,7 @@ async def _request(dataset: str, data_id: str, start_date: str, end_date: str | 
     for attempt in range(MAX_RETRIES):
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.get(BASE_URL, params=params, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with session.get(BASE_URL, params=params, timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as resp:
                     if resp.status == 429:
                         sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
                         logger.warning(
@@ -46,6 +58,18 @@ async def _request(dataset: str, data_id: str, start_date: str, end_date: str | 
                         )
                         await asyncio.sleep(sleep_for)
                         continue
+                    if 400 <= resp.status < 500:
+                        # 權限不足/參數錯誤等永久性錯誤，重試無意義
+                        detail = ""
+                        try:
+                            detail = (await resp.json()).get("msg", "")
+                        except Exception:
+                            pass
+                        logger.error(
+                            "FinMind %s (%s) 拒絕請求 HTTP %d: %s",
+                            dataset, data_id, resp.status, detail,
+                        )
+                        return pd.DataFrame()
                     resp.raise_for_status()
                     payload = await resp.json()
                     return pd.DataFrame(payload.get("data", []))
@@ -90,6 +114,23 @@ async def fetch_news(ticker: str, days: int = 2) -> pd.DataFrame:
     """個股相關財經新聞 (標題 + 摘要)。"""
     start = (date.today() - timedelta(days=days)).isoformat()
     return await _request("TaiwanStockNews", ticker, start)
+
+
+async def fetch_all_stock_info() -> pd.DataFrame:
+    """全市場個股基本資料 (代號/名稱/產業別)，供選股引擎建立股票池。"""
+    return await _request("TaiwanStockInfo", None, "2020-01-01", timeout_seconds=90)
+
+
+async def fetch_financial_statements(ticker: str, days: int = 450) -> pd.DataFrame:
+    """綜合損益表 (長格式)，預設抓約 15 個月以涵蓋近 4~5 季 EPS。"""
+    start = (date.today() - timedelta(days=days)).isoformat()
+    return await _request("TaiwanStockFinancialStatements", ticker, start)
+
+
+async def fetch_dividend(ticker: str, years: int = 6) -> pd.DataFrame:
+    """股利政策 (現金/股票股利與所屬年度)，供存股型策略驗證連續配息。"""
+    start = (date.today() - timedelta(days=years * 366)).isoformat()
+    return await _request("TaiwanStockDividend", ticker, start)
 
 
 _name_cache: dict[str, str] = {}

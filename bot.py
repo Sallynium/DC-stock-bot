@@ -22,7 +22,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("stockmaster")
 
-COGS = ["cogs.alerts", "cogs.daily_report", "cogs.ai_analysis"]
+COGS = ["cogs.alerts", "cogs.daily_report", "cogs.ai_analysis", "cogs.screener"]
 
 
 class StockMasterBot(commands.Bot):

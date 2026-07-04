@@ -24,6 +24,20 @@ Discord 智能股市分析與精準觸價通知機器人 — 專為台股投資�
 | `/why <代號>` | AI 分析今日漲跌因果 |
 | `/revenue <代號>` | AI 診斷月營收動能 |
 | `/sentiment <代號>` | AI 量化市場多空情緒 |
+| `/filter <策略>` | AI 智能選股三強：量化多因子全市場初篩 + Gemini 決選 3 檔 |
+
+### `/filter` 選股策略 (模組 E)
+
+| 策略 | 量化硬指標 |
+|------|-----------|
+| 價值投資 | 本益比 < 15 + 推算 ROE > 15% (PBR/PER) + 近四季 EPS 連續為正 |
+| 籌碼動能 | 外資 + 投信連 5 日同步買超 + 站上均線且 MA5 > MA20 > MA60 |
+| 高殖利率存股 | 現金殖利率 > 5% + 連續 5 年配發現金股利 + 最新營收 YoY 為正 |
+
+初篩用 FinMind「全市場單日快照」一次掃 1800 檔 (免費額度友善)，
+只對前 25 檔倖存者做個股級驗證，最終前 15 檔交給 Gemini
+(`GEMINI_FILTER_MODEL`，預設 `gemini-2.5-pro`) 精選 3 檔，
+輸出推薦指數、核心理由與風控防守價。初篩與 AI 結果皆有當日快取。
 
 ## 技術棧
 
@@ -79,12 +93,14 @@ db/
   session.py            # SQLAlchemy 異步引擎
 services/
   indicators.py         # MA / KD 純數值計算 (與資料取得完全分離)
-  finmind.py            # FinMind 異步客戶端 (指數退避)
+  finmind.py            # FinMind 異步客戶端 (指數退避 + 全市場快照)
   market.py             # yfinance 盤中 5 分 K 快照
-  gemini_ai.py          # Gemini 三大角色 Prompt 引擎
+  gemini_ai.py          # Gemini 三大角色 + 基金經理人決選 Prompt 引擎
   context_builder.py    # 模組 C Context Vector 構建
+  screener.py           # 模組 E：量化多因子選股初篩引擎
 cogs/
   alerts.py             # 模組 A：觸價/指標監控
   daily_report.py       # 模組 B：盤後日報
   ai_analysis.py        # 模組 C：AI 分析 + 持久化按鈕
+  screener.py           # 模組 E：/filter AI 智能選股三強
 ```

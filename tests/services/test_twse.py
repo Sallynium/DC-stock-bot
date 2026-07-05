@@ -93,3 +93,24 @@ async def test_fetch_qfiis_empty_on_non_trading_day(monkeypatch):
     )
     df = await twse.fetch_qfiis(date(2026, 7, 4))
     assert df.empty
+
+
+async def test_fetch_qfiis_days_skips_empty_days_until_need_met(monkeypatch):
+    monkeypatch.setattr(twse.asyncio, "sleep", AsyncMock())
+    call_log = []
+
+    async def fake_fetch_qfiis(day):
+        call_log.append(day)
+        # 模擬第 2 次探測遇到週末無資料；迴圈在「len(days) >= need 才 break」
+        # 且判斷點在呼叫之前，因此空資料必須發生在湊滿 need 之前，
+        # 否則測試永遠不會走到「跳過空資料」這個分支。
+        if len(call_log) == 2:
+            return pd.DataFrame()
+        return pd.DataFrame([{"stock_id": "1101", "foreign_ratio": 10.0, "shares_outstanding": 100}])
+
+    monkeypatch.setattr(twse, "fetch_qfiis", fake_fetch_qfiis)
+
+    days = await twse.fetch_qfiis_days(need=2)
+
+    assert len(days) == 2
+    assert len(call_log) == 3  # 第 2 次探測到空資料被跳過，第 3 次才補滿第二筆

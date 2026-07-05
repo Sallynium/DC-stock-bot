@@ -229,3 +229,19 @@ async def fetch_t86_days(need: int, max_back: int = 12) -> list[tuple[str, pd.Da
         await asyncio.sleep(1.5)
         probe -= timedelta(days=1)
     return days
+
+
+async def fetch_qfiis_days(need: int, max_back: int = 12) -> list[tuple[str, pd.DataFrame]]:
+    """往回收集最近 need 個交易日的 MI_QFIIS 快照 (最新在前)。"""
+    days: list[tuple[str, pd.DataFrame]] = []
+    probe = date.today()
+    for _ in range(max_back):
+        if len(days) >= need:
+            break
+        df = await fetch_qfiis(probe)
+        if not df.empty:
+            days.append((probe.isoformat(), df))
+        # 禮貌性間隔，避免對證交所連續密集請求
+        await asyncio.sleep(1.5)
+        probe -= timedelta(days=1)
+    return days

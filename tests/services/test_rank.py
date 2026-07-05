@@ -1,0 +1,62 @@
+from unittest.mock import AsyncMock
+
+import pandas as pd
+
+from services import rank
+
+
+def _universe():
+    return {
+        "2330": ("台積電", "半導體業"),
+        "2412": ("中華電", "通信網路業"),
+        "1101": ("台泥", "水泥工業"),
+    }
+
+
+async def test_rank_join_filters_both_positive_and_sorts_by_amount(monkeypatch):
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_t86",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "2330", "foreign_net": 2_000_000, "trust_net": 500_000},
+                    {"stock_id": "2412", "foreign_net": 100_000, "trust_net": -50_000},  # 投信賣超，剔除
+                    {"stock_id": "1101", "foreign_net": 300_000, "trust_net": 200_000},
+                ]
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_stock_day_all",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "2330", "name": "台積電", "close": 1000.0, "change_pct": 2.0, "volume": 1, "date": "2026-07-03"},
+                    {"stock_id": "2412", "name": "中華電", "close": 120.0, "change_pct": 0.5, "volume": 1, "date": "2026-07-03"},
+                    {"stock_id": "1101", "name": "台泥", "close": 30.0, "change_pct": 1.0, "volume": 1, "date": "2026-07-03"},
+                ]
+            )
+        ),
+    )
+
+    result = await rank._rank_join()
+
+    assert result.data_date == "2026-07-03"
+    tickers = [i.ticker for i in result.items]
+    assert tickers == ["2330", "1101"]  # 2412 因投信賣超被剔除
+    # 2330: (2,000,000+500,000)/1000 張 = 2500 張 * 1000 * 1000.0 = 25億
+    assert result.items[0].facts[0] == "外資買超 2,000 張、投信買超 500 張，合計 2,500 張"
+    assert "25.00 億元" in result.items[0].facts[1]
+
+
+async def test_rank_join_empty_when_no_data(monkeypatch):
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    monkeypatch.setattr(rank.twse, "fetch_t86", AsyncMock(return_value=pd.DataFrame()))
+    monkeypatch.setattr(rank.twse, "fetch_stock_day_all", AsyncMock(return_value=pd.DataFrame()))
+
+    result = await rank._rank_join()
+
+    assert result.items == []

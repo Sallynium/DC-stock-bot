@@ -20,6 +20,8 @@ from typing import Any
 import aiohttp
 import pandas as pd
 
+from services import finmind
+
 logger = logging.getLogger(__name__)
 
 OPENAPI_BASE = "https://openapi.twse.com.tw/v1"
@@ -245,3 +247,41 @@ async def fetch_qfiis_days(need: int, max_back: int = 12) -> list[tuple[str, pd.
         await asyncio.sleep(1.5)
         probe -= timedelta(days=1)
     return days
+
+
+_COMMON_STOCK_RE = r"\d{4}"
+_EXCLUDED_CATEGORIES = ("ETF", "ETN", "Index", "大盤", "受益證券")
+_universe_cache: tuple[date, dict[str, tuple[str, str]]] | None = None
+
+
+async def get_universe() -> dict[str, tuple[str, str]]:
+    """全市場普通股股票池 {代號: (名稱, 產業別)}，排除 ETF/ETN/權證/特別股
+    (四位數代號且非 00 開頭)。/filter 選股引擎與排行榜命令共用同一份股票池。
+    """
+    global _universe_cache
+    today = date.today()
+    if _universe_cache and _universe_cache[0] == today:
+        return _universe_cache[1]
+
+    df = await finmind.fetch_all_stock_info()
+    if df.empty or "stock_id" not in df.columns:
+        return {}
+    df = df.drop_duplicates("stock_id")
+    sid = df["stock_id"].astype(str)
+    mask = (
+        sid.str.fullmatch(_COMMON_STOCK_RE)
+        & ~sid.str.startswith("00")
+        & ~df["industry_category"].astype(str).isin(_EXCLUDED_CATEGORIES)
+    )
+    universe = {
+        code: (name, industry)
+        for code, name, industry in zip(
+            sid[mask],
+            df.loc[mask, "stock_name"].astype(str),
+            df.loc[mask, "industry_category"].astype(str),
+        )
+    }
+    if universe:
+        _universe_cache = (today, universe)
+    logger.info("全市場股票池建立完成：%d 檔普通股", len(universe))
+    return universe

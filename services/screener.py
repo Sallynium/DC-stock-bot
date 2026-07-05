@@ -34,9 +34,6 @@ MAX_FINALISTS = 15   # 交給 Gemini 決選的候選上限 (防 Token 爆量)
 MAX_DEEP_CHECK = 25  # 進入個股級 API 驗證的上限 (免費額度保護)
 CONCURRENCY = 3      # 個股級查詢併發閘門 (避免觸發 429)
 
-_COMMON_STOCK_RE = r"\d{4}"
-_EXCLUDED_CATEGORIES = ("ETF", "ETN", "Index", "大盤", "受益證券")
-
 
 @dataclass
 class Candidate:
@@ -56,7 +53,6 @@ class ScreenResult:
 
 # 當日快取：免費版額度下，同策略一天只跑一次全市場掃描
 _screen_cache: dict[str, tuple[date, ScreenResult]] = {}
-_universe_cache: tuple[date, dict[str, str]] | None = None
 
 
 async def run_screen(strategy: str) -> ScreenResult:
@@ -90,35 +86,11 @@ def build_filter_context(result: ScreenResult, strategy_label: str, rule_text: s
     return "\n".join(lines)
 
 
-async def _get_universe() -> dict[str, str]:
-    """全市場普通股 {代號: 名稱}，排除 ETF/ETN/權證/特別股 (四位數代號且非 00 開頭)。"""
-    global _universe_cache
-    today = date.today()
-    if _universe_cache and _universe_cache[0] == today:
-        return _universe_cache[1]
-
-    df = await finmind.fetch_all_stock_info()
-    if df.empty or "stock_id" not in df.columns:
-        return {}
-    df = df.drop_duplicates("stock_id")
-    sid = df["stock_id"].astype(str)
-    mask = (
-        sid.str.fullmatch(_COMMON_STOCK_RE)
-        & ~sid.str.startswith("00")
-        & ~df["industry_category"].astype(str).isin(_EXCLUDED_CATEGORIES)
-    )
-    universe = dict(zip(sid[mask], df.loc[mask, "stock_name"].astype(str)))
-    if universe:
-        _universe_cache = (today, universe)
-    logger.info("選股股票池建立完成：%d 檔普通股", len(universe))
-    return universe
-
-
 # ── 策略 A：價值型 ──────────────────────────────────────────────
 
 
 async def _screen_value() -> ScreenResult:
-    universe = await _get_universe()
+    universe = await twse.get_universe()
     per_df = await twse.fetch_per_snapshot()
     if per_df.empty or not universe:
         return ScreenResult("value", "", 0, [])
@@ -150,7 +122,7 @@ async def _screen_value() -> ScreenResult:
             f"推算近四季 ROE 約 {row['roe_est']:.1f}%",
             f"近四季單季 EPS：{'、'.join(f'{v:.2f}' for v in eps[-4:])} 元，連續獲利",
         ]
-        return Candidate(ticker, universe[ticker], float(row["roe_est"]), facts)
+        return Candidate(ticker, universe[ticker][0], float(row["roe_est"]), facts)
 
     results = await asyncio.gather(*(check(row) for _, row in shortlist.iterrows()))
     candidates = sorted(
@@ -171,7 +143,7 @@ def _quarterly_eps(fs: pd.DataFrame) -> list[float]:
 
 
 async def _screen_momentum() -> ScreenResult:
-    universe = await _get_universe()
+    universe = await twse.get_universe()
     days = await twse.fetch_t86_days(need=5)
     if len(days) < 5 or not universe:
         return ScreenResult("momentum", days[0][0] if days else "", 0, [])
@@ -216,7 +188,7 @@ async def _screen_momentum() -> ScreenResult:
             f"外資近 5 日合計買超 {foreign_lots:+,} 張、投信 {trust_lots:+,} 張，連 5 日同步敲進",
             f"收盤 {last:.2f} 站上所有均線，MA5 {ma5:.2f} > MA20 {ma20:.2f} > MA60 {ma60:.2f} 多頭排列",
         ]
-        return Candidate(ticker, universe[ticker], total_net[ticker], facts)
+        return Candidate(ticker, universe[ticker][0], total_net[ticker], facts)
 
     results = await asyncio.gather(*(check(t) for t in shortlist))
     candidates = sorted(
@@ -229,7 +201,7 @@ async def _screen_momentum() -> ScreenResult:
 
 
 async def _screen_dividend() -> ScreenResult:
-    universe = await _get_universe()
+    universe = await twse.get_universe()
     per_df = await twse.fetch_per_snapshot()
     if per_df.empty or not universe:
         return ScreenResult("dividend", "", 0, [])
@@ -264,7 +236,7 @@ async def _screen_dividend() -> ScreenResult:
             f"連續 5 年 ({min(need_years)}–{max(need_years)}) 皆配發現金股利",
             f"最新月營收年增率 (YoY) {yoy:+.1f}%",
         ]
-        return Candidate(ticker, universe[ticker], float(row["dividend_yield"]), facts)
+        return Candidate(ticker, universe[ticker][0], float(row["dividend_yield"]), facts)
 
     results = await asyncio.gather(*(check(row) for _, row in shortlist.iterrows()))
     candidates = sorted(

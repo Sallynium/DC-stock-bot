@@ -114,3 +114,24 @@ async def test_fetch_qfiis_days_skips_empty_days_until_need_met(monkeypatch):
 
     assert len(days) == 2
     assert len(call_log) == 3  # 第 2 次探測到空資料被跳過，第 3 次才補滿第二筆
+
+
+async def test_get_universe_excludes_etf_and_warrants(monkeypatch):
+    monkeypatch.setattr(twse, "_universe_cache", None)
+    fake_info = pd.DataFrame(
+        [
+            {"stock_id": "2330", "stock_name": "台積電", "industry_category": "半導體業"},
+            {"stock_id": "0050", "stock_name": "元大台灣50", "industry_category": "ETF"},
+            {"stock_id": "2412", "stock_name": "中華電", "industry_category": "通信網路業"},
+        ]
+    )
+
+    async def fake_fetch_all_stock_info():
+        return fake_info
+
+    monkeypatch.setattr(twse.finmind, "fetch_all_stock_info", fake_fetch_all_stock_info)
+
+    universe = await twse.get_universe()
+
+    assert set(universe) == {"2330", "2412"}
+    assert universe["2330"] == ("台積電", "半導體業")

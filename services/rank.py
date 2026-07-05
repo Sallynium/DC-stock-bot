@@ -52,6 +52,39 @@ class RankResult:
 _rank_cache: dict[str, tuple[date, RankResult]] = {}
 
 
+async def run_rank(rank_type: str) -> RankResult:
+    """執行排行榜查詢 (帶當日快取)。rank_type ∈ {join, ratio, breakout}。"""
+    today = date.today()
+    cached = _rank_cache.get(rank_type)
+    if cached and cached[0] == today:
+        return cached[1]
+
+    runner = {
+        "join": _rank_join,
+        "ratio": _rank_ratio,
+        "breakout": _rank_breakout,
+    }[rank_type]
+    result = await runner()
+    if result.items:
+        _rank_cache[rank_type] = (today, result)
+    return result
+
+
+def build_theme_context(result: RankResult, rank_label: str) -> str:
+    """把排行榜結果打包成 Gemini 資金流向解析用的 Context Vector。"""
+    lines = [
+        f"排行榜類型：{rank_label}",
+        f"數據基準日：{result.data_date}",
+        f"前 {len(result.items)} 檔名單：",
+    ]
+    for idx, item in enumerate(result.items, 1):
+        lines.append(
+            f"{idx}. 【{item.ticker} {item.name}】產業別：{item.industry}；"
+            + "；".join(item.facts)
+        )
+    return "\n".join(lines)
+
+
 # ── /rank_join：外資+投信今日同步買超 ────────────────────────────
 
 

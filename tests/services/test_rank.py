@@ -267,3 +267,39 @@ async def test_rank_breakout_skips_candidate_when_finmind_lags_twse(monkeypatch)
     result = await rank._rank_breakout()
 
     assert result.items == []
+
+
+async def test_run_rank_caches_same_day_result(monkeypatch):
+    monkeypatch.setattr(rank, "_rank_cache", {})
+    # run_rank 只快取「非空」結果 (與 screener.py 的 if result.candidates 慣例一致)，
+    # 這裡用非空 items 才能驗證第二次呼叫確實命中快取。
+    fake_result = rank.RankResult(
+        "join", "2026-07-03", [rank.RankItem("2330", "台積電", "半導體業", 1.0, ["fact"])]
+    )
+    mock_runner = AsyncMock(return_value=fake_result)
+    monkeypatch.setattr(rank, "_rank_join", mock_runner)
+
+    first = await rank.run_rank("join")
+    second = await rank.run_rank("join")
+
+    assert first is fake_result
+    assert second is fake_result
+    mock_runner.assert_awaited_once()
+
+
+def test_build_theme_context_includes_industry_and_facts():
+    result = rank.RankResult(
+        "join",
+        "2026-07-03",
+        [
+            rank.RankItem("2330", "台積電", "半導體業", 100.0, ["外資買超 2,500 張"]),
+            rank.RankItem("2454", "聯發科", "半導體業", 90.0, ["外資買超 1,200 張"]),
+        ],
+    )
+
+    context = rank.build_theme_context(result, "外資+投信同步買超")
+
+    assert "外資+投信同步買超" in context
+    assert "2026-07-03" in context
+    assert "【2330 台積電】產業別：半導體業；外資買超 2,500 張" in context
+    assert "【2454 聯發科】產業別：半導體業；外資買超 1,200 張" in context

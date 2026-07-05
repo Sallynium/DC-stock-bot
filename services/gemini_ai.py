@@ -55,6 +55,16 @@ FILTER_SYSTEM_PROMPT = (
 )
 
 
+THEME_SYSTEM_PROMPT = (
+    "你是一位頂尖的產業趨勢分析師。使用者會提供一份台股排行榜前十名清單，"
+    "內含每一檔的代號、名稱、產業別與關鍵數據。"
+    "請找出這十檔股票的共同產業族群性或概念題材，"
+    "一句話點出當前市場資金正在集體湧入哪個主流題材，"
+    "並簡短說明支撐這個推論的 2-3 個具體證據（引用清單中的個股與數據）。"
+    "嚴禁虛構清單以外的資訊。全文控制在 400 字以內。"
+)
+
+
 def _get_client() -> genai.Client:
     global _client
     if _client is None:
@@ -104,3 +114,21 @@ async def pick_three(context: str) -> str:
     except Exception:
         logger.exception("Gemini 三強決選呼叫失敗")
         return "⚠️ AI 決選引擎暫時無法回應，請稍後再試。"
+
+
+async def analyze_theme(context: str) -> str:
+    """資金流向題材解析：找出排行榜十檔個股的共同產業族群性 (模組 F 按鈕用)。"""
+    try:
+        response = await _get_client().aio.models.generate_content(
+            model=config.GEMINI_MODEL,
+            contents=context,
+            config=types.GenerateContentConfig(
+                system_instruction=THEME_SYSTEM_PROMPT,
+                temperature=0.4,
+            ),
+        )
+        text = (response.text or "").strip()
+        return text or "⚠️ Gemini 回傳空白內容，請稍後再試。"
+    except Exception:
+        logger.exception("Gemini 資金流向解析呼叫失敗")
+        return "⚠️ AI 主題分析引擎暫時無法回應，請稍後再試。"

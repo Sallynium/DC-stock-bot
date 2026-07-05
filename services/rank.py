@@ -71,6 +71,7 @@ async def _rank_join() -> RankResult:
     if t86.empty:
         return RankResult("join", data_date, [])
 
+    day_all = day_all.drop_duplicates("stock_id", keep="last")
     close_by_id = day_all.set_index(day_all["stock_id"].astype(str))["close"]
 
     items: list[RankItem] = []
@@ -111,6 +112,8 @@ async def _rank_ratio() -> RankResult:
     today_df["stock_id"] = today_df["stock_id"].astype(str)
     today_df = today_df[today_df["stock_id"].isin(universe)]
 
+    prev_df = prev_df.drop_duplicates("stock_id", keep="last")
+    day_all = day_all.drop_duplicates("stock_id", keep="last")
     prev_ratio = prev_df.set_index(prev_df["stock_id"].astype(str))["foreign_ratio"]
     close_by_id = day_all.set_index(day_all["stock_id"].astype(str))["close"]
 

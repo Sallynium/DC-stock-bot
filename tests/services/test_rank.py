@@ -62,6 +62,42 @@ async def test_rank_join_empty_when_no_data(monkeypatch):
     assert result.items == []
 
 
+async def test_rank_join_handles_duplicate_stock_id_in_day_all(monkeypatch):
+    # 若 TWSE 全市場快照對同一檔股票回傳重複列，set_index 後 .get() 會回傳
+    # 一個 2 元素 Series 而非純量，導致 pd.isna() 的真值判斷炸掉整條排行指令。
+    # 這裡驗證函式改用 drop_duplicates 後不會崩潰，並能算出合理結果。
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_t86",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "1101", "foreign_net": 300_000, "trust_net": 200_000},
+                ]
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_stock_day_all",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "1101", "name": "台泥", "close": 30.0, "change_pct": 1.0, "volume": 1, "date": "2026-07-03"},
+                    {"stock_id": "1101", "name": "台泥", "close": 31.0, "change_pct": 1.0, "volume": 1, "date": "2026-07-03"},  # 重複列，收盤價不同
+                ]
+            )
+        ),
+    )
+
+    result = await rank._rank_join()  # 不應拋出 ValueError
+
+    tickers = [i.ticker for i in result.items]
+    assert tickers == ["1101"]
+    assert result.items[0].score > 0  # 挑其中一列算出合理金額，而非崩潰
+
+
 async def test_rank_ratio_filters_market_cap_and_positive_delta(monkeypatch):
     monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
     monkeypatch.setattr(
@@ -110,3 +146,51 @@ async def test_rank_ratio_filters_market_cap_and_positive_delta(monkeypatch):
     assert round(result.items[0].score, 2) == 1.5  # 45.5 - 44.0
     assert "45.50%" in result.items[0].facts[0]
     assert "+1.50 個百分點" in result.items[0].facts[0]
+
+
+async def test_rank_ratio_handles_duplicate_stock_id_in_lookup_frames(monkeypatch):
+    # 同上，驗證 prev_ratio 與 close_by_id 兩個 lookup Series 都對重複列免疫。
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_qfiis_days",
+        AsyncMock(
+            return_value=[
+                (
+                    "2026-07-03",
+                    pd.DataFrame(
+                        [
+                            {"stock_id": "1101", "foreign_ratio": 45.5, "shares_outstanding": 300_000_000},
+                        ]
+                    ),
+                ),
+                (
+                    "2026-07-02",
+                    pd.DataFrame(
+                        [
+                            {"stock_id": "1101", "foreign_ratio": 44.0, "shares_outstanding": 300_000_000},
+                            {"stock_id": "1101", "foreign_ratio": 43.0, "shares_outstanding": 300_000_000},  # 重複列，比例不同
+                        ]
+                    ),
+                ),
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_stock_day_all",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "1101", "name": "台泥", "close": 30.0, "change_pct": 1.0, "volume": 1, "date": "2026-07-03"},
+                    {"stock_id": "1101", "name": "台泥", "close": 31.0, "change_pct": 1.0, "volume": 1, "date": "2026-07-03"},  # 重複列，收盤價不同
+                ]
+            )
+        ),
+    )
+
+    result = await rank._rank_ratio()  # 不應拋出 ValueError
+
+    tickers = [i.ticker for i in result.items]
+    assert tickers == ["1101"]
+    assert result.items[0].score > 0  # 挑其中一列算出合理增幅，而非崩潰

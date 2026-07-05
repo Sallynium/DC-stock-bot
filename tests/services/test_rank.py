@@ -218,9 +218,10 @@ async def test_rank_breakout_two_stage_filter(monkeypatch):
             volumes = [10_000_000] * 5 + [40_000_000]
         else:  # 1101：前 5 日均量 4,000,000 → 5,000,000 / 4,000,000 = 1.25 倍，不足 3 倍
             volumes = [4_000_000] * 5 + [5_000_000]
+        # 最後一列日期須與 TWSE 的 data_date ("2026-07-03") 對齊
         return pd.DataFrame(
             {
-                "date": [f"2026-06-{25 + i}" for i in range(6)],
+                "date": ["2026-06-27", "2026-06-28", "2026-06-29", "2026-06-30", "2026-07-02", "2026-07-03"],
                 "volume": volumes,
             }
         )
@@ -233,3 +234,36 @@ async def test_rank_breakout_two_stage_filter(monkeypatch):
     assert tickers == ["2330"]
     assert result.items[0].facts[0] == "今日成交量為 5 日均量的 4.0 倍"
     assert result.items[0].facts[1] == "今日漲幅 +5.00%"
+
+
+async def test_rank_breakout_skips_candidate_when_finmind_lags_twse(monkeypatch):
+    # FinMind 若落後 TWSE 一天（收盤後常見的資料時間差），最後一列日期就不等於
+    # TWSE 快照的 data_date，此時「前 5 日」視窗會悄悄偏移一天，算出的均量基準
+    # 就不是真正對應今日的比較基礎。應直接剔除該候選，而非給出錯誤的倍數訊號。
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_stock_day_all",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "2330", "name": "台積電", "close": 1000.0, "change_pct": 5.0, "volume": 40_000_000, "date": "2026-07-03"},
+                ]
+            )
+        ),
+    )
+
+    async def fake_fetch_daily_price(ticker, days=10):
+        # 最後一列日期為 2026-07-02，落後 TWSE 的 data_date "2026-07-03" 一天
+        return pd.DataFrame(
+            {
+                "date": ["2026-06-26", "2026-06-27", "2026-06-28", "2026-06-29", "2026-06-30", "2026-07-02"],
+                "volume": [10_000_000] * 5 + [40_000_000],
+            }
+        )
+
+    monkeypatch.setattr(rank.finmind, "fetch_daily_price", fake_fetch_daily_price)
+
+    result = await rank._rank_breakout()
+
+    assert result.items == []

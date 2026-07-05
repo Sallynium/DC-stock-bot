@@ -165,10 +165,14 @@ async def _rank_breakout() -> RankResult:
     async def check(row: pd.Series) -> RankItem | None:
         ticker = str(row["stock_id"])
         async with sem:
-            price = await finmind.fetch_daily_price(ticker, days=10)
+            price = await finmind.fetch_daily_price(ticker, days=15)
         if price.empty or len(price) < 6:
             return None
         price = price.sort_values("date").reset_index(drop=True)
+        if str(price["date"].iloc[-1]) != data_date:
+            # FinMind 資料落後 TWSE 一天時，「前 5 日」視窗會悄悄偏移，
+            # 算出的均量基準就不是真正的今日對比，寧可跳過也不要給錯誤訊號。
+            return None
         prior_5 = price["volume"].astype(float).iloc[-6:-1]
         avg5 = float(prior_5.mean())
         if avg5 <= 0:

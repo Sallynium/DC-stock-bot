@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 MAX_ITEMS = 10       # Embed 顯示的排行榜檔數
 MAX_DEEP_CHECK = 30   # rank_breakout 進入 FinMind 個股級驗證的候選上限
 CONCURRENCY = 3       # 個股級查詢併發閘門，與 screener.py 一致
-MARKET_CAP_CEILING = 100 * 1e8  # rank_ratio 中小型股市值上限 (100 億元)
+MARKET_CAP_CEILING = 100 * 1e8  # 中小型股市值上限 (100 億元)，由 _rank_ratio() 使用
 
 
 @dataclass
@@ -92,3 +92,47 @@ async def _rank_join() -> RankResult:
 
     items.sort(key=lambda i: i.score, reverse=True)
     return RankResult("join", data_date, items[:MAX_ITEMS])
+
+
+# ── /rank_ratio：外資持股比例日增幅（市值 < 100 億） ──────────────
+
+
+async def _rank_ratio() -> RankResult:
+    universe = await twse.get_universe()
+    qfiis_task = twse.fetch_qfiis_days(need=2)
+    day_all_task = twse.fetch_stock_day_all()
+    qfiis_days, day_all = await asyncio.gather(qfiis_task, day_all_task)
+    if len(qfiis_days) < 2 or day_all.empty or not universe:
+        return RankResult("ratio", qfiis_days[0][0] if qfiis_days else "", [])
+    data_date, today_df = qfiis_days[0]
+    _, prev_df = qfiis_days[1]
+
+    today_df = today_df.copy()
+    today_df["stock_id"] = today_df["stock_id"].astype(str)
+    today_df = today_df[today_df["stock_id"].isin(universe)]
+
+    prev_ratio = prev_df.set_index(prev_df["stock_id"].astype(str))["foreign_ratio"]
+    close_by_id = day_all.set_index(day_all["stock_id"].astype(str))["close"]
+
+    items: list[RankItem] = []
+    for _, row in today_df.iterrows():
+        ticker = str(row["stock_id"])
+        prev = prev_ratio.get(ticker)
+        close = close_by_id.get(ticker)
+        if prev is None or pd.isna(prev) or close is None or pd.isna(close):
+            continue
+        market_cap = float(row["shares_outstanding"]) * float(close)
+        if market_cap <= 0 or market_cap >= MARKET_CAP_CEILING:
+            continue
+        delta = float(row["foreign_ratio"]) - float(prev)
+        if delta <= 0:
+            continue
+        name, industry = universe[ticker]
+        facts = [
+            f"外資持股比例 {row['foreign_ratio']:.2f}%，較前一交易日 {delta:+.2f} 個百分點",
+            f"市值約 {market_cap / 1e8:.1f} 億元（中小型股）",
+        ]
+        items.append(RankItem(ticker, name, industry, delta, facts))
+
+    items.sort(key=lambda i: i.score, reverse=True)
+    return RankResult("ratio", data_date, items[:MAX_ITEMS])

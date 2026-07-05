@@ -60,3 +60,53 @@ async def test_rank_join_empty_when_no_data(monkeypatch):
     result = await rank._rank_join()
 
     assert result.items == []
+
+
+async def test_rank_ratio_filters_market_cap_and_positive_delta(monkeypatch):
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_qfiis_days",
+        AsyncMock(
+            return_value=[
+                (
+                    "2026-07-03",
+                    pd.DataFrame(
+                        [
+                            {"stock_id": "2330", "foreign_ratio": 80.0, "shares_outstanding": 25_900_000_000},  # 大型股，市值超過門檻
+                            {"stock_id": "1101", "foreign_ratio": 45.5, "shares_outstanding": 300_000_000},  # 市值 300M*30=90億，< 100億門檻
+                        ]
+                    ),
+                ),
+                (
+                    "2026-07-02",
+                    pd.DataFrame(
+                        [
+                            {"stock_id": "2330", "foreign_ratio": 79.5, "shares_outstanding": 25_900_000_000},
+                            {"stock_id": "1101", "foreign_ratio": 44.0, "shares_outstanding": 300_000_000},
+                        ]
+                    ),
+                ),
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_stock_day_all",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "2330", "name": "台積電", "close": 1000.0, "change_pct": 1.0, "volume": 1, "date": "2026-07-03"},
+                    {"stock_id": "1101", "name": "台泥", "close": 30.0, "change_pct": 1.0, "volume": 1, "date": "2026-07-03"},
+                ]
+            )
+        ),
+    )
+
+    result = await rank._rank_ratio()
+
+    tickers = [i.ticker for i in result.items]
+    assert tickers == ["1101"]  # 2330 市值 259 億 > 100 億門檻，剔除
+    assert round(result.items[0].score, 2) == 1.5  # 45.5 - 44.0
+    assert "45.50%" in result.items[0].facts[0]
+    assert "+1.50 個百分點" in result.items[0].facts[0]

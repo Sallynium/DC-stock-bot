@@ -194,3 +194,42 @@ async def test_rank_ratio_handles_duplicate_stock_id_in_lookup_frames(monkeypatc
     tickers = [i.ticker for i in result.items]
     assert tickers == ["1101"]
     assert result.items[0].score > 0  # 挑其中一列算出合理增幅，而非崩潰
+
+
+async def test_rank_breakout_two_stage_filter(monkeypatch):
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_stock_day_all",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "2330", "name": "台積電", "close": 1000.0, "change_pct": 5.0, "volume": 40_000_000, "date": "2026-07-03"},
+                    {"stock_id": "2412", "name": "中華電", "close": 120.0, "change_pct": 1.0, "volume": 1_000_000, "date": "2026-07-03"},  # 漲幅未達 3%，第一階段剔除
+                    {"stock_id": "1101", "name": "台泥", "close": 30.0, "change_pct": 4.0, "volume": 5_000_000, "date": "2026-07-03"},  # 量增倍數不足，第二階段剔除
+                ]
+            )
+        ),
+    )
+
+    async def fake_fetch_daily_price(ticker, days=10):
+        if ticker == "2330":
+            # 前 5 日均量 10,000,000 → 今日 40,000,000 / 10,000,000 = 4 倍
+            volumes = [10_000_000] * 5 + [40_000_000]
+        else:  # 1101：前 5 日均量 4,000,000 → 5,000,000 / 4,000,000 = 1.25 倍，不足 3 倍
+            volumes = [4_000_000] * 5 + [5_000_000]
+        return pd.DataFrame(
+            {
+                "date": [f"2026-06-{25 + i}" for i in range(6)],
+                "volume": volumes,
+            }
+        )
+
+    monkeypatch.setattr(rank.finmind, "fetch_daily_price", fake_fetch_daily_price)
+
+    result = await rank._rank_breakout()
+
+    tickers = [i.ticker for i in result.items]
+    assert tickers == ["2330"]
+    assert result.items[0].facts[0] == "今日成交量為 5 日均量的 4.0 倍"
+    assert result.items[0].facts[1] == "今日漲幅 +5.00%"

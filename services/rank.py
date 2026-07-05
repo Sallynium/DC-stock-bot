@@ -139,3 +139,51 @@ async def _rank_ratio() -> RankResult:
 
     items.sort(key=lambda i: i.score, reverse=True)
     return RankResult("ratio", data_date, items[:MAX_ITEMS])
+
+
+# ── /rank_breakout：帶量突破（全市場粗篩 + FinMind 個股精篩） ─────
+
+
+async def _rank_breakout() -> RankResult:
+    universe = await twse.get_universe()
+    day_all = await twse.fetch_stock_day_all()
+    if day_all.empty or not universe:
+        return RankResult("breakout", "", [])
+    day_all = day_all.drop_duplicates("stock_id", keep="last")
+    data_date = str(day_all["date"].iloc[0])
+
+    df = day_all.copy()
+    df["stock_id"] = df["stock_id"].astype(str)
+    df = df[df["stock_id"].isin(universe)]
+    df = df[df["change_pct"] > 3]
+    if df.empty:
+        return RankResult("breakout", data_date, [])
+    shortlist = df.sort_values("change_pct", ascending=False).head(MAX_DEEP_CHECK)
+
+    sem = asyncio.Semaphore(CONCURRENCY)
+
+    async def check(row: pd.Series) -> RankItem | None:
+        ticker = str(row["stock_id"])
+        async with sem:
+            price = await finmind.fetch_daily_price(ticker, days=10)
+        if price.empty or len(price) < 6:
+            return None
+        price = price.sort_values("date").reset_index(drop=True)
+        prior_5 = price["volume"].astype(float).iloc[-6:-1]
+        avg5 = float(prior_5.mean())
+        if avg5 <= 0:
+            return None
+        today_volume = float(row["volume"])
+        ratio = today_volume / avg5
+        if ratio <= 3:
+            return None
+        name, industry = universe[ticker]
+        facts = [
+            f"今日成交量為 5 日均量的 {ratio:.1f} 倍",
+            f"今日漲幅 {row['change_pct']:+.2f}%",
+        ]
+        return RankItem(ticker, name, industry, ratio, facts)
+
+    results = await asyncio.gather(*(check(row) for _, row in shortlist.iterrows()))
+    items = sorted((i for i in results if i), key=lambda i: i.score, reverse=True)
+    return RankResult("breakout", data_date, items[:MAX_ITEMS])

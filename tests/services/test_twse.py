@@ -1,3 +1,4 @@
+from datetime import date
 from unittest.mock import AsyncMock
 
 import pandas as pd
@@ -55,4 +56,40 @@ async def test_fetch_stock_day_all_parses_close_and_change_pct(monkeypatch):
 async def test_fetch_stock_day_all_empty_on_bad_payload(monkeypatch):
     monkeypatch.setattr(twse, "_get_json", AsyncMock(return_value=None))
     df = await twse.fetch_stock_day_all()
+    assert df.empty
+
+
+async def test_fetch_qfiis_parses_ratio_and_shares(monkeypatch):
+    payload = {
+        "stat": "OK",
+        "date": "20260701",
+        "fields": [
+            "證券代號", "證券名稱", "國際證券編碼", "發行股數",
+            "外資及陸資尚可投資股數", "全體外資及陸資持有股數",
+            "外資及陸資尚可投資比率", "全體外資及陸資持股比率",
+            "外資及陸資共用法令投資上限比率", "陸資法令投資上限比率",
+            "與前日異動原因", "最近一次上市公司申報外資及陸資持股異動日期",
+        ],
+        "data": [
+            [
+                "1101", "台泥", "TW0001101004", "7,523,181,742",
+                "6,531,353,500", "991,828,242", 86.81, 13.18,
+                "100.00", "100.00", "", "115/04/28",
+            ]
+        ],
+    }
+    monkeypatch.setattr(twse, "_get_json", AsyncMock(return_value=payload))
+
+    df = await twse.fetch_qfiis(date(2026, 7, 1))
+
+    assert df.iloc[0]["stock_id"] == "1101"
+    assert df.iloc[0]["shares_outstanding"] == 7523181742
+    assert df.iloc[0]["foreign_ratio"] == 13.18
+
+
+async def test_fetch_qfiis_empty_on_non_trading_day(monkeypatch):
+    monkeypatch.setattr(
+        twse, "_get_json", AsyncMock(return_value={"stat": "查詢無資料"})
+    )
+    df = await twse.fetch_qfiis(date(2026, 7, 4))
     assert df.empty

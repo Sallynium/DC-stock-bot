@@ -176,6 +176,45 @@ async def fetch_t86(day: date) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+async def fetch_qfiis(day: date) -> pd.DataFrame:
+    """指定交易日的全市場外資及陸資持股統計快照 (MI_QFIIS)。
+
+    回傳欄位：stock_id / foreign_ratio / shares_outstanding
+    (不含 date 欄位，呼叫端已知查詢日期，比照 fetch_t86 的慣例)；
+    非交易日回傳空表。
+    """
+    payload = await _get_json(
+        f"{RWD_BASE}/fund/MI_QFIIS",
+        params={"date": day.strftime("%Y%m%d"), "response": "json"},
+    )
+    if not payload or payload.get("stat") != "OK":
+        return pd.DataFrame()
+
+    fields: list[str] = payload.get("fields", [])
+    try:
+        idx_code = fields.index("證券代號")
+        idx_shares = fields.index("發行股數")
+        idx_ratio = fields.index("全體外資及陸資持股比率")
+    except ValueError:
+        logger.error("MI_QFIIS 欄位結構變更，實際欄位：%s", fields)
+        return pd.DataFrame()
+
+    rows = []
+    for row in payload.get("data", []):
+        shares = _to_num(row[idx_shares])
+        ratio = _to_num(row[idx_ratio])
+        if shares is None or ratio is None:
+            continue
+        rows.append(
+            {
+                "stock_id": str(row[idx_code]).strip(),
+                "foreign_ratio": ratio,
+                "shares_outstanding": shares,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 async def fetch_t86_days(need: int, max_back: int = 12) -> list[tuple[str, pd.DataFrame]]:
     """往回收集最近 need 個交易日的 T86 日報 (最新在前)。"""
     days: list[tuple[str, pd.DataFrame]] = []

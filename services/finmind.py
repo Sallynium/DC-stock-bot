@@ -39,7 +39,9 @@ async def _request(
         "dataset": dataset,
         "start_date": start_date,
     }
-    if data_id:
+    # 只有明確傳 None 才代表全市場查詢；空字串 ticker 必須照常帶上 (讓 API
+    # 回錯誤)，否則 "" 會被靜默升級成全市場查詢、燒配額並拿到錯誤資料
+    if data_id is not None:
         params["data_id"] = data_id
     if end_date:
         params["end_date"] = end_date
@@ -50,11 +52,13 @@ async def _request(
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(BASE_URL, params=params, timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as resp:
-                    if resp.status == 429:
+                    # 429 = rate limit；402 = 免費版配額用盡 —— 兩者都是
+                    # 「暫時性」限制，退避重試而非當成永久錯誤立即放棄
+                    if resp.status in (402, 429):
                         sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
                         logger.warning(
-                            "FinMind 429 rate limited (%s)，退避 %.1fs 後重試",
-                            dataset, sleep_for,
+                            "FinMind HTTP %d 配額/流量限制 (%s)，退避 %.1fs 後重試",
+                            resp.status, dataset, sleep_for,
                         )
                         await asyncio.sleep(sleep_for)
                         continue

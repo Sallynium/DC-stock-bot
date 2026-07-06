@@ -106,8 +106,10 @@ def _collect_candidates(results: list, label: str) -> list[Candidate]:
 
 
 async def _screen_value() -> ScreenResult:
-    universe = await twse.get_universe()
-    per_df = await twse.fetch_per_snapshot()
+    # 股票池 (FinMind) 與 TWSE 快照互相獨立，併發抓取
+    universe, per_df = await asyncio.gather(
+        twse.get_universe(), twse.fetch_per_snapshot()
+    )
     if per_df.empty or not universe:
         return ScreenResult("value", "", 0, [])
     data_date = str(per_df["date"].iloc[0])
@@ -159,8 +161,9 @@ def _quarterly_eps(fs: pd.DataFrame) -> list[float]:
 
 
 async def _screen_momentum() -> ScreenResult:
-    universe = await twse.get_universe()
-    days = await twse.fetch_t86_days(need=5)
+    universe, days = await asyncio.gather(
+        twse.get_universe(), twse.fetch_t86_days(need=5)
+    )
     if len(days) < 5 or not universe:
         # 湊不滿 5 個交易日屬「數據不足」而非「沒有標的通過」，
         # data_date 留空以標記失敗 (不快取、cog 顯示數據源異常訊息)
@@ -222,8 +225,9 @@ async def _screen_momentum() -> ScreenResult:
 
 
 async def _screen_dividend() -> ScreenResult:
-    universe = await twse.get_universe()
-    per_df = await twse.fetch_per_snapshot()
+    universe, per_df = await asyncio.gather(
+        twse.get_universe(), twse.fetch_per_snapshot()
+    )
     if per_df.empty or not universe:
         return ScreenResult("dividend", "", 0, [])
     data_date = str(per_df["date"].iloc[0])

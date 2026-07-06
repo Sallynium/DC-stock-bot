@@ -92,12 +92,12 @@ def build_theme_context(result: RankResult, rank_label: str) -> str:
 
 
 async def _rank_join() -> RankResult:
-    universe = await twse.get_universe()
     # 往回找最近一個有 T86 日報的交易日：週末/假日/盤後發布前直接查「今天」
-    # 只會拿到空表，讓使用者誤以為「沒有標的通過篩選」
-    t86_task = twse.fetch_t86_days(need=1)
-    day_all_task = twse.fetch_stock_day_all()
-    t86_days, day_all = await asyncio.gather(t86_task, day_all_task)
+    # 只會拿到空表，讓使用者誤以為「沒有標的通過篩選」。
+    # 股票池 (FinMind) 與 TWSE 快照互相獨立，併發抓取
+    universe, t86_days, day_all = await asyncio.gather(
+        twse.get_universe(), twse.fetch_t86_days(need=1), twse.fetch_stock_day_all()
+    )
     if not t86_days or day_all.empty or not universe:
         return RankResult("join", "", [])
     data_date, t86 = t86_days[0]
@@ -143,10 +143,9 @@ async def _rank_join() -> RankResult:
 
 
 async def _rank_ratio() -> RankResult:
-    universe = await twse.get_universe()
-    qfiis_task = twse.fetch_qfiis_days(need=2)
-    day_all_task = twse.fetch_stock_day_all()
-    qfiis_days, day_all = await asyncio.gather(qfiis_task, day_all_task)
+    universe, qfiis_days, day_all = await asyncio.gather(
+        twse.get_universe(), twse.fetch_qfiis_days(need=2), twse.fetch_stock_day_all()
+    )
     if len(qfiis_days) < 2 or day_all.empty or not universe:
         # 湊不滿 2 個交易日屬「數據不足」而非「沒有標的通過」，
         # data_date 留空以標記失敗 (不快取、cog 顯示數據源異常訊息)
@@ -191,8 +190,9 @@ async def _rank_ratio() -> RankResult:
 
 
 async def _rank_breakout() -> RankResult:
-    universe = await twse.get_universe()
-    day_all = await twse.fetch_stock_day_all()
+    universe, day_all = await asyncio.gather(
+        twse.get_universe(), twse.fetch_stock_day_all()
+    )
     if day_all.empty or not universe:
         return RankResult("breakout", "", [])
     day_all = day_all.drop_duplicates("stock_id", keep="last")

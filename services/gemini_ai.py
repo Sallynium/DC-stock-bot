@@ -72,26 +72,45 @@ def _get_client() -> genai.Client:
     return _client
 
 
-async def analyze(kind: str, context: str) -> str:
-    """呼叫 Gemini 產生分析。kind ∈ {why, revenue, sentiment}。"""
-    system_prompt = SYSTEM_PROMPTS[kind]
-    if not context.strip():
-        context = NO_NEWS_FALLBACK
+async def _generate(
+    model: str,
+    system_instruction: str,
+    context: str,
+    *,
+    log_label: str,
+    fail_message: str,
+) -> str:
+    """共用的 Gemini 請求外殼：三個分析入口只差 model/prompt/錯誤文案。
 
+    失敗一律回傳 ⚠️ 開頭訊息 (呼叫端以此判斷「不快取、可重試」)。
+    """
     try:
         response = await _get_client().aio.models.generate_content(
-            model=config.GEMINI_MODEL,
+            model=model,
             contents=context,
             config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
+                system_instruction=system_instruction,
                 temperature=0.4,
             ),
         )
         text = (response.text or "").strip()
         return text or "⚠️ Gemini 回傳空白內容，請稍後再試。"
     except Exception:
-        logger.exception("Gemini API 呼叫失敗 (kind=%s)", kind)
-        return "⚠️ AI 分析引擎暫時無法回應，請稍後再試。"
+        logger.exception("%s 呼叫失敗", log_label)
+        return fail_message
+
+
+async def analyze(kind: str, context: str) -> str:
+    """呼叫 Gemini 產生分析。kind ∈ {why, revenue, sentiment}。"""
+    if not context.strip():
+        context = NO_NEWS_FALLBACK
+    return await _generate(
+        config.GEMINI_MODEL,
+        SYSTEM_PROMPTS[kind],
+        context,
+        log_label=f"Gemini API (kind={kind})",
+        fail_message="⚠️ AI 分析引擎暫時無法回應，請稍後再試。",
+    )
 
 
 async def pick_three(context: str) -> str:
@@ -100,35 +119,25 @@ async def pick_three(context: str) -> str:
     使用 GEMINI_FILTER_MODEL (預設 gemini-2.5-pro)：
     多檔橫向比較的推理負載遠高於單股分析，值得用 Pro 級模型。
     """
-    try:
-        response = await _get_client().aio.models.generate_content(
-            model=config.GEMINI_FILTER_MODEL,
-            contents=context,
-            config=types.GenerateContentConfig(
-                system_instruction=FILTER_SYSTEM_PROMPT,
-                temperature=0.4,
-            ),
-        )
-        text = (response.text or "").strip()
-        return text or "⚠️ Gemini 回傳空白內容，請稍後再試。"
-    except Exception:
-        logger.exception("Gemini 三強決選呼叫失敗")
-        return "⚠️ AI 決選引擎暫時無法回應，請稍後再試。"
+    return await _generate(
+        config.GEMINI_FILTER_MODEL,
+        FILTER_SYSTEM_PROMPT,
+        context,
+        log_label="Gemini 三強決選",
+        fail_message="⚠️ AI 決選引擎暫時無法回應，請稍後再試。",
+    )
 
 
 async def analyze_theme(context: str) -> str:
-    """資金流向題材解析：找出排行榜十檔個股的共同產業族群性 (模組 F 按鈕用)。"""
-    try:
-        response = await _get_client().aio.models.generate_content(
-            model=config.GEMINI_MODEL,
-            contents=context,
-            config=types.GenerateContentConfig(
-                system_instruction=THEME_SYSTEM_PROMPT,
-                temperature=0.4,
-            ),
-        )
-        text = (response.text or "").strip()
-        return text or "⚠️ Gemini 回傳空白內容，請稍後再試。"
-    except Exception:
-        logger.exception("Gemini 資金流向解析呼叫失敗")
-        return "⚠️ AI 主題分析引擎暫時無法回應，請稍後再試。"
+    """資金流向題材解析：找出排行榜十檔個股的共同產業族群性 (模組 F 按鈕用)。
+
+    輸入為已標注產業別的固定 10 檔結構化清單，屬歸納式摘要而非多因子
+    決選，flash 級模型即可勝任 (對照 pick_three 用 Pro 的理由)。
+    """
+    return await _generate(
+        config.GEMINI_MODEL,
+        THEME_SYSTEM_PROMPT,
+        context,
+        log_label="Gemini 資金流向解析",
+        fail_message="⚠️ AI 主題分析引擎暫時無法回應，請稍後再試。",
+    )

@@ -80,11 +80,19 @@ class RankThemeView(discord.ui.View):
         super().__init__(timeout=600)
         self.rank_label = rank_label
         self.context = context
+        self._analysis: str | None = None  # 首次成功解析後記憶化，連點不重複燒 API
 
     @discord.ui.button(label="🤖 Gemini 資金流向解析", style=discord.ButtonStyle.success)
     async def analyze(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.defer(thinking=True)
-        analysis = await gemini_ai.analyze_theme(self.context)
+        # context 是當日快照的凍結內容，答案不會變 —— 同一顆按鈕的重複點擊
+        # (或頻道內多人點擊) 共用第一次的成功結果；失敗 (⚠️) 不記憶化可重試
+        if self._analysis is not None:
+            analysis = self._analysis
+        else:
+            analysis = await gemini_ai.analyze_theme(self.context)
+            if not analysis.startswith("⚠️"):
+                self._analysis = analysis
         embed = discord.Embed(
             title=f"🤖 資金流向解析｜{self.rank_label}",
             description=analysis[:4000],

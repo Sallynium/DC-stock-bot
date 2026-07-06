@@ -36,8 +36,14 @@ class StockMasterBot(commands.Bot):
         logger.info("資料庫初始化完成 (%s)", config.DATABASE_URL.split("@")[-1])
 
         for cog in COGS:
-            await self.load_extension(cog)
-            logger.info("已載入模組: %s", cog)
+            # 逐模組隔離：單一 cog 載入失敗不應拖垮其餘功能與排程註冊
+            try:
+                await self.load_extension(cog)
+                logger.info("已載入模組: %s", cog)
+            except Exception:
+                logger.exception("模組 %s 載入失敗，已跳過（其餘功能不受影響）", cog)
+
+        self.tree.error(self._on_app_command_error)
 
         self._register_jobs()
         self.scheduler.start()
@@ -45,39 +51,65 @@ class StockMasterBot(commands.Bot):
         synced = await self.tree.sync()
         logger.info("已同步 %d 個 Slash Commands", len(synced))
 
+    async def _on_app_command_error(
+        self, interaction: discord.Interaction, error: Exception
+    ) -> None:
+        """Slash command 未捕捉例外的最後防線：留 log 並回覆使用者，
+        避免互動永遠卡在「思考中」且無任何錯誤訊息。"""
+        command = interaction.command.name if interaction.command else "?"
+        logger.error("Slash command /%s 執行失敗", command, exc_info=error)
+        message = "⚠️ 指令執行時發生未預期錯誤，請稍後再試。"
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(message)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+        except discord.HTTPException:
+            pass  # 連錯誤訊息都發不出去 (逾時/權限)，只能靠上面的 log
+
     def _register_jobs(self) -> None:
         alerts_cog = self.get_cog("AlertsCog")
         report_cog = self.get_cog("DailyReportCog")
 
-        # 模組 A：盤中微循環 (09:00–13:55 觸發，13:30 後由 cog 內部守衛跳過)
-        self.scheduler.add_job(
-            alerts_cog.run_market_scan,
-            trigger="cron",
-            day_of_week="mon-fri",
-            hour="9-13",
-            minute="*/5",
-            id="market_scan",
-            max_instances=1,
-            coalesce=True,
-        )
-        # 盤後統一重設觸發標記
-        self.scheduler.add_job(
-            alerts_cog.reset_triggers,
-            trigger="cron",
-            day_of_week="mon-fri",
-            hour=13,
-            minute=35,
-            id="reset_triggers",
-        )
-        # 模組 B：15:30 盤後日報 (證交所全量籌碼清算完成後)
-        self.scheduler.add_job(
-            report_cog.run_daily_report,
-            trigger="cron",
-            day_of_week="mon-fri",
-            hour=15,
-            minute=30,
-            id="daily_report",
-        )
+        if alerts_cog is not None:
+            # 模組 A：盤中微循環 (09:00–13:55 觸發，13:30 後由 cog 內部守衛跳過)
+            self.scheduler.add_job(
+                alerts_cog.run_market_scan,
+                trigger="cron",
+                day_of_week="mon-fri",
+                hour="9-13",
+                minute="*/5",
+                id="market_scan",
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+            # 盤後統一重設觸發標記
+            self.scheduler.add_job(
+                alerts_cog.reset_triggers,
+                trigger="cron",
+                day_of_week="mon-fri",
+                hour=13,
+                minute=35,
+                id="reset_triggers",
+                replace_existing=True,
+            )
+        else:
+            logger.error("AlertsCog 未載入，盤中掃描/觸發重設排程未註冊")
+
+        if report_cog is not None:
+            # 模組 B：15:30 盤後日報 (證交所全量籌碼清算完成後)
+            self.scheduler.add_job(
+                report_cog.run_daily_report,
+                trigger="cron",
+                day_of_week="mon-fri",
+                hour=15,
+                minute=30,
+                id="daily_report",
+                replace_existing=True,
+            )
+        else:
+            logger.error("DailyReportCog 未載入，盤後日報排程未註冊")
 
     async def on_ready(self) -> None:
         logger.info("已登入 Discord: %s (ID: %s)", self.user, self.user.id)

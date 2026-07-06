@@ -17,15 +17,20 @@ async def test_rank_join_filters_both_positive_and_sorts_by_amount(monkeypatch):
     monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
     monkeypatch.setattr(
         rank.twse,
-        "fetch_t86",
+        "fetch_t86_days",
         AsyncMock(
-            return_value=pd.DataFrame(
-                [
-                    {"stock_id": "2330", "foreign_net": 2_000_000, "trust_net": 500_000},
-                    {"stock_id": "2412", "foreign_net": 100_000, "trust_net": -50_000},  # 投信賣超，剔除
-                    {"stock_id": "1101", "foreign_net": 300_000, "trust_net": 200_000},
-                ]
-            )
+            return_value=[
+                (
+                    "2026-07-03",
+                    pd.DataFrame(
+                        [
+                            {"stock_id": "2330", "foreign_net": 2_000_000, "trust_net": 500_000},
+                            {"stock_id": "2412", "foreign_net": 100_000, "trust_net": -50_000},  # 投信賣超，剔除
+                            {"stock_id": "1101", "foreign_net": 300_000, "trust_net": 200_000},
+                        ]
+                    ),
+                )
+            ]
         ),
     )
     monkeypatch.setattr(
@@ -54,12 +59,48 @@ async def test_rank_join_filters_both_positive_and_sorts_by_amount(monkeypatch):
 
 async def test_rank_join_empty_when_no_data(monkeypatch):
     monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
-    monkeypatch.setattr(rank.twse, "fetch_t86", AsyncMock(return_value=pd.DataFrame()))
+    monkeypatch.setattr(rank.twse, "fetch_t86_days", AsyncMock(return_value=[]))
     monkeypatch.setattr(rank.twse, "fetch_stock_day_all", AsyncMock(return_value=pd.DataFrame()))
 
     result = await rank._rank_join()
 
     assert result.items == []
+
+
+async def test_rank_join_uses_t86_date_even_when_snapshot_date_differs(monkeypatch):
+    # T86 走回溯 (fetch_t86_days) 拿到最近交易日；收盤快照若日期不一致
+    # (例如盤後發布時間差)，data_date 應以 T86 為準，金額仍以最近收盤價估算
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_t86_days",
+        AsyncMock(
+            return_value=[
+                (
+                    "2026-07-03",
+                    pd.DataFrame(
+                        [{"stock_id": "1101", "foreign_net": 300_000, "trust_net": 200_000}]
+                    ),
+                )
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_stock_day_all",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "1101", "name": "台泥", "close": 30.0, "change_pct": 1.0, "volume": 1, "date": "2026-07-02"},
+                ]
+            )
+        ),
+    )
+
+    result = await rank._rank_join()
+
+    assert result.data_date == "2026-07-03"  # 以 T86 日報的交易日為準
+    assert [i.ticker for i in result.items] == ["1101"]
 
 
 async def test_rank_join_handles_duplicate_stock_id_in_day_all(monkeypatch):
@@ -69,13 +110,16 @@ async def test_rank_join_handles_duplicate_stock_id_in_day_all(monkeypatch):
     monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
     monkeypatch.setattr(
         rank.twse,
-        "fetch_t86",
+        "fetch_t86_days",
         AsyncMock(
-            return_value=pd.DataFrame(
-                [
-                    {"stock_id": "1101", "foreign_net": 300_000, "trust_net": 200_000},
-                ]
-            )
+            return_value=[
+                (
+                    "2026-07-03",
+                    pd.DataFrame(
+                        [{"stock_id": "1101", "foreign_net": 300_000, "trust_net": 200_000}]
+                    ),
+                )
+            ]
         ),
     )
     monkeypatch.setattr(

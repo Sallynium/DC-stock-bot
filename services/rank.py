@@ -4,7 +4,8 @@
 選股引擎 (services/screener.py) 同一套資料來源策略：FinMind 免費版不開放
 全市場快照，全市場數據一律走 services/twse.py。
 
-  rank_join     外資+投信今日同步買超 Top 10（張數+金額，金額以今日收盤價估算）
+  rank_join     外資+投信同步買超 Top 10（最近一個 T86 交易日；張數+金額，
+                金額以收盤價估算）
   rank_ratio    外資持股比例日增幅 Top 10（市值 < 100 億中小型股；TWSE 僅
                 公開外資持股比例，投信/自營商無全市場持股比例資料，故
                 Embed 誠實標示為「外資」而非「三大法人」）
@@ -90,12 +91,20 @@ def build_theme_context(result: RankResult, rank_label: str) -> str:
 
 async def _rank_join() -> RankResult:
     universe = await twse.get_universe()
-    t86_task = twse.fetch_t86(date.today())
+    # 往回找最近一個有 T86 日報的交易日：週末/假日/盤後發布前直接查「今天」
+    # 只會拿到空表，讓使用者誤以為「沒有標的通過篩選」
+    t86_task = twse.fetch_t86_days(need=1)
     day_all_task = twse.fetch_stock_day_all()
-    t86, day_all = await asyncio.gather(t86_task, day_all_task)
-    if t86.empty or day_all.empty or not universe:
+    t86_days, day_all = await asyncio.gather(t86_task, day_all_task)
+    if not t86_days or day_all.empty or not universe:
         return RankResult("join", "", [])
-    data_date = str(day_all["date"].iloc[0])
+    data_date, t86 = t86_days[0]
+    snapshot_date = str(day_all["date"].iloc[0])
+    if snapshot_date != data_date:
+        logger.warning(
+            "rank_join 的 T86 日報 (%s) 與收盤快照 (%s) 日期不一致，金額以最近收盤價估算",
+            data_date, snapshot_date,
+        )
 
     t86 = t86.copy()
     t86["stock_id"] = t86["stock_id"].astype(str)
@@ -120,7 +129,7 @@ async def _rank_join() -> RankResult:
         name, industry = universe[ticker]
         facts = [
             f"外資買超 {foreign_lots:,} 張、投信買超 {trust_lots:,} 張，合計 {total_lots:,} 張",
-            f"合計買超金額約 {amount / 1e8:.2f} 億元（以今日收盤價 {close:.2f} 估算）",
+            f"合計買超金額約 {amount / 1e8:.2f} 億元（以收盤價 {close:.2f} 估算）",
         ]
         items.append(RankItem(ticker, name, industry, amount, facts))
 

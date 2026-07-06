@@ -269,6 +269,39 @@ async def test_rank_breakout_skips_candidate_when_finmind_lags_twse(monkeypatch)
     assert result.items == []
 
 
+async def test_rank_breakout_one_failing_check_does_not_kill_the_rest(monkeypatch):
+    # 單一候選的 FinMind 呼叫拋例外時，只捨棄該檔，其餘候選照常產出
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    monkeypatch.setattr(
+        rank.twse,
+        "fetch_stock_day_all",
+        AsyncMock(
+            return_value=pd.DataFrame(
+                [
+                    {"stock_id": "2330", "name": "台積電", "close": 1000.0, "change_pct": 5.0, "volume": 40_000_000, "date": "2026-07-03"},
+                    {"stock_id": "1101", "name": "台泥", "close": 30.0, "change_pct": 4.0, "volume": 20_000_000, "date": "2026-07-03"},
+                ]
+            )
+        ),
+    )
+
+    async def fake_fetch_daily_price(ticker, days=10):
+        if ticker == "1101":
+            raise RuntimeError("boom")  # 模擬單檔深度檢查炸掉
+        return pd.DataFrame(
+            {
+                "date": ["2026-06-27", "2026-06-28", "2026-06-29", "2026-06-30", "2026-07-02", "2026-07-03"],
+                "volume": [10_000_000] * 5 + [40_000_000],
+            }
+        )
+
+    monkeypatch.setattr(rank.finmind, "fetch_daily_price", fake_fetch_daily_price)
+
+    result = await rank._rank_breakout()
+
+    assert [i.ticker for i in result.items] == ["2330"]
+
+
 async def test_run_rank_caches_same_day_result(monkeypatch):
     monkeypatch.setattr(rank, "_rank_cache", {})
     # run_rank 只快取「非空」結果 (與 screener.py 的 if result.candidates 慣例一致)，

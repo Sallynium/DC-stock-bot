@@ -86,6 +86,19 @@ def build_filter_context(result: ScreenResult, strategy_label: str, rule_text: s
     return "\n".join(lines)
 
 
+def _collect_candidates(results: list, label: str) -> list[Candidate]:
+    """整理深度檢查結果：例外記 log 後跳過該檔（不讓整批陪葬），
+    其餘依因子分數排序取前 MAX_FINALISTS。"""
+    for r in results:
+        if isinstance(r, BaseException):
+            logger.warning("%s 個股深度檢查失敗，已跳過該檔：%s", label, r)
+    return sorted(
+        (c for c in results if isinstance(c, Candidate)),
+        key=lambda c: c.score,
+        reverse=True,
+    )[:MAX_FINALISTS]
+
+
 # ── 策略 A：價值型 ──────────────────────────────────────────────
 
 
@@ -124,10 +137,10 @@ async def _screen_value() -> ScreenResult:
         ]
         return Candidate(ticker, universe[ticker][0], float(row["roe_est"]), facts)
 
-    results = await asyncio.gather(*(check(row) for _, row in shortlist.iterrows()))
-    candidates = sorted(
-        (c for c in results if c), key=lambda c: c.score, reverse=True
-    )[:MAX_FINALISTS]
+    results = await asyncio.gather(
+        *(check(row) for _, row in shortlist.iterrows()), return_exceptions=True
+    )
+    candidates = _collect_candidates(results, "value")
     return ScreenResult("value", data_date, passed_first, candidates)
 
 
@@ -190,10 +203,10 @@ async def _screen_momentum() -> ScreenResult:
         ]
         return Candidate(ticker, universe[ticker][0], total_net[ticker], facts)
 
-    results = await asyncio.gather(*(check(t) for t in shortlist))
-    candidates = sorted(
-        (c for c in results if c), key=lambda c: c.score, reverse=True
-    )[:MAX_FINALISTS]
+    results = await asyncio.gather(
+        *(check(t) for t in shortlist), return_exceptions=True
+    )
+    candidates = _collect_candidates(results, "momentum")
     return ScreenResult("momentum", data_date, passed_first, candidates)
 
 
@@ -238,10 +251,10 @@ async def _screen_dividend() -> ScreenResult:
         ]
         return Candidate(ticker, universe[ticker][0], float(row["dividend_yield"]), facts)
 
-    results = await asyncio.gather(*(check(row) for _, row in shortlist.iterrows()))
-    candidates = sorted(
-        (c for c in results if c), key=lambda c: c.score, reverse=True
-    )[:MAX_FINALISTS]
+    results = await asyncio.gather(
+        *(check(row) for _, row in shortlist.iterrows()), return_exceptions=True
+    )
+    candidates = _collect_candidates(results, "dividend")
     return ScreenResult("dividend", data_date, passed_first, candidates)
 
 

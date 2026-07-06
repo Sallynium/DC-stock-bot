@@ -221,6 +221,16 @@ async def _rank_breakout() -> RankResult:
         ]
         return RankItem(ticker, name, industry, ratio, facts)
 
-    results = await asyncio.gather(*(check(row) for _, row in shortlist.iterrows()))
-    items = sorted((i for i in results if i), key=lambda i: i.score, reverse=True)
+    # return_exceptions=True：單一候選檢查失敗只捨棄該檔，不讓整份排行榜陪葬
+    results = await asyncio.gather(
+        *(check(row) for _, row in shortlist.iterrows()), return_exceptions=True
+    )
+    for r in results:
+        if isinstance(r, BaseException):
+            logger.warning("rank_breakout 個股深度檢查失敗，已跳過該檔：%s", r)
+    items = sorted(
+        (i for i in results if isinstance(i, RankItem)),
+        key=lambda i: i.score,
+        reverse=True,
+    )
     return RankResult("breakout", data_date, items[:MAX_ITEMS])

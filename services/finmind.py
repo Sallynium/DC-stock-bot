@@ -73,7 +73,9 @@ async def _request(
                     resp.raise_for_status()
                     payload = await resp.json()
                     return pd.DataFrame(payload.get("data", []))
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            # aiohttp 總逾時拋出的是 asyncio.TimeoutError (非 ClientError 子類)，
+            # 不攔截會直接炸出重試迴圈、讓整個 slash command 掛死
             sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
             logger.warning("FinMind 請求異常 (%s): %s，%.1fs 後重試", dataset, exc, sleep_for)
             await asyncio.sleep(sleep_for)

@@ -2,8 +2,16 @@ from datetime import date
 from unittest.mock import AsyncMock
 
 import pandas as pd
+import pytest
 
 from services import twse
+from services.dailycache import DailyCache
+
+
+@pytest.fixture(autouse=True)
+def _fresh_snapshot_cache(monkeypatch):
+    # 模組層級的全市場快照快取會跨測試殘留，每個測試都給一份乾淨的
+    monkeypatch.setattr(twse, "_snapshot_cache", DailyCache())
 
 
 async def test_module_imports():
@@ -57,6 +65,29 @@ async def test_fetch_stock_day_all_empty_on_bad_payload(monkeypatch):
     monkeypatch.setattr(twse, "_get_json", AsyncMock(return_value=None))
     df = await twse.fetch_stock_day_all()
     assert df.empty
+
+
+async def test_fetch_stock_day_all_caches_same_day(monkeypatch):
+    # 同一天重複呼叫只打一次 API：三個 rank 指令共用同一份全市場快照
+    payload = [
+        {
+            "Date": "1150703",
+            "Code": "2330",
+            "Name": "台積電",
+            "TradeVolume": "100",
+            "ClosingPrice": "23.65",
+            "Change": "0.5500",
+        }
+    ]
+    get_json = AsyncMock(return_value=payload)
+    monkeypatch.setattr(twse, "_get_json", get_json)
+
+    first = await twse.fetch_stock_day_all()
+    second = await twse.fetch_stock_day_all()
+
+    assert not first.empty
+    assert second is first
+    get_json.assert_awaited_once()
 
 
 async def test_fetch_qfiis_parses_ratio_and_shares(monkeypatch):

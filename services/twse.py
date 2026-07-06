@@ -22,6 +22,7 @@ import aiohttp
 import pandas as pd
 
 from services import finmind
+from services.dailycache import DailyCache
 
 logger = logging.getLogger(__name__)
 
@@ -78,11 +79,19 @@ def _to_num(value: Any) -> float | None:
         return None
 
 
+# 全市場快照當日快取：上游各命令的結果快取以 rank_type/策略為 key，
+# 同一天多個命令會各自重抓同一份 ~1MB 快照，這裡在數據層統一擋掉
+_snapshot_cache: DailyCache[pd.DataFrame] = DailyCache()
+
+
 async def fetch_per_snapshot() -> pd.DataFrame:
-    """全市場 (上市) 最新本益比/殖利率/股價淨值比快照 (BWIBBU_ALL)。
+    """全市場 (上市) 最新本益比/殖利率/股價淨值比快照 (BWIBBU_ALL，帶當日快取)。
 
     回傳欄位：stock_id / PER / PBR / dividend_yield / date (ISO)。
     """
+    cached = _snapshot_cache.get("per")
+    if cached is not None:
+        return cached
     data = await _get_json(f"{OPENAPI_BASE}/exchangeReport/BWIBBU_ALL")
     if not isinstance(data, list) or not data:
         return pd.DataFrame()
@@ -96,11 +105,13 @@ async def fetch_per_snapshot() -> pd.DataFrame:
         }
         for item in data
     ]
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    _snapshot_cache.set("per", df)
+    return df
 
 
 async def fetch_stock_day_all() -> pd.DataFrame:
-    """全市場最新交易日收盤行情快照 (STOCK_DAY_ALL)。
+    """全市場最新交易日收盤行情快照 (STOCK_DAY_ALL，帶當日快取)。
 
     回傳欄位：stock_id / name / close / change_pct / volume / date (ISO)。
 
@@ -109,6 +120,9 @@ async def fetch_stock_day_all() -> pd.DataFrame:
     比照 fetch_t86_days 往回收集歷史全市場快照；需要歷史資料的場景
     (/rank_breakout 的 5 日均量) 改採全市場粗篩 + FinMind 個股級精篩。
     """
+    cached = _snapshot_cache.get("day_all")
+    if cached is not None:
+        return cached
     data = await _get_json(f"{OPENAPI_BASE}/exchangeReport/STOCK_DAY_ALL")
     if not isinstance(data, list) or not data:
         return pd.DataFrame()
@@ -131,7 +145,9 @@ async def fetch_stock_day_all() -> pd.DataFrame:
                 "date": _roc_to_iso(str(item.get("Date", ""))),
             }
         )
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    _snapshot_cache.set("day_all", df)
+    return df
 
 
 async def fetch_t86(day: date) -> pd.DataFrame:

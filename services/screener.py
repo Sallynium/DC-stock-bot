@@ -189,6 +189,9 @@ async def _screen_momentum() -> ScreenResult:
             price = await finmind.fetch_daily_price(ticker, days=120)
         if price.empty or len(price) < 60:
             return None
+        # 防禦性排序：均線與「最新收盤」都假設列序即時序，
+        # 與 _rank_breakout / daily_report 的既有慣例一致
+        price = price.sort_values("date").reset_index(drop=True)
         closes = price["close"].astype(float)
         ma5 = float(indicators.moving_average(closes, 5).iloc[-1])
         ma20 = float(indicators.moving_average(closes, 20).iloc[-1])
@@ -272,7 +275,13 @@ def _cash_dividend_years(div: pd.DataFrame) -> set[int]:
         return set()
     years: set[int] = set()
     for _, row in div.iterrows():
-        total = sum(float(row.get(c) or 0) for c in cash_cols)
+        # NaN 是 truthy，`row.get(c) or 0` 擋不住缺值 —— 一格 NaN 會讓整年
+        # 加總變 NaN、`> 0` 為 False，真有配息的年度被靜默丟棄
+        total = sum(
+            float(v)
+            for c in cash_cols
+            if not pd.isna(v := pd.to_numeric(row.get(c), errors="coerce"))
+        )
         match = re.search(r"\d{4}", str(row["year"]))
         if match and total > 0:
             years.add(int(match.group()))

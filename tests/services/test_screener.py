@@ -56,3 +56,18 @@ async def test_screen_dividend_uses_universe_name_via_twse(monkeypatch):
 
     assert len(result.candidates) == 1
     assert result.candidates[0].name == "國泰金"
+
+
+def test_cash_dividend_years_survives_nan_cells():
+    # 同一年度中一個現金欄位缺值 (NaN)，不應毒化整年加總而丟棄該年度
+    div = pd.DataFrame(
+        [
+            {"year": "2024", "CashEarningsDistribution": 1.5, "CashStatutorySurplus": float("nan")},
+            {"year": "2023", "CashEarningsDistribution": float("nan"), "CashStatutorySurplus": float("nan")},
+        ]
+    )
+
+    years = screener._cash_dividend_years(div)
+
+    assert 2024 in years   # 1.5 + NaN 應算 1.5 > 0，年度成立
+    assert 2023 not in years  # 全缺值 → 加總 0，年度不成立

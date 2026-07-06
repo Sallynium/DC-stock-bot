@@ -12,7 +12,7 @@ async def test_screen_dividend_uses_universe_name_via_twse(monkeypatch):
     this_year = date.today().year
     fixture_years = [this_year - i for i in range(1, 6)]
 
-    monkeypatch.setattr(screener, "_screen_cache", {})
+    monkeypatch.setattr(screener, "_screen_cache", screener.DailyCache())
     monkeypatch.setattr(
         screener.twse,
         "get_universe",

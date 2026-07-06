@@ -347,7 +347,7 @@ async def test_rank_breakout_one_failing_check_does_not_kill_the_rest(monkeypatc
 
 
 async def test_run_rank_caches_same_day_result(monkeypatch):
-    monkeypatch.setattr(rank, "_rank_cache", {})
+    monkeypatch.setattr(rank, "_rank_cache", rank.DailyCache())
     # run_rank 只快取「非空」結果 (與 screener.py 的 if result.candidates 慣例一致)，
     # 這裡用非空 items 才能驗證第二次呼叫確實命中快取。
     fake_result = rank.RankResult(

@@ -9,13 +9,13 @@
 from __future__ import annotations
 
 import logging
-from datetime import date
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from services import gemini_ai, screener
+from services.dailycache import DailyCache
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +43,8 @@ FOOTER_TEXT = "Gemini AI · 量化多因子選股 · 僅供研究參考，非投
 class ScreenerCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        # 當日 AI 決選結果快取：{策略: (日期, Embed)}
-        self._ai_cache: dict[str, tuple[date, discord.Embed]] = {}
+        # 當日 AI 決選結果快取 (15:30 盤後發布線見 DailyCache)
+        self._ai_cache: DailyCache[discord.Embed] = DailyCache()
 
     @app_commands.command(
         name="filter",
@@ -67,8 +67,8 @@ class ScreenerCog(commands.Cog):
         label, rule, color = STRATEGY_META[key]
 
         cached = self._ai_cache.get(key)
-        if cached and cached[0] == date.today():
-            await interaction.followup.send(embed=cached[1])
+        if cached is not None:
+            await interaction.followup.send(embed=cached)
             return
 
         result = await screener.run_screen(key)
@@ -109,7 +109,7 @@ class ScreenerCog(commands.Cog):
 
         # Gemini 失敗訊息 (⚠️ 開頭) 不快取，讓使用者可立即重試
         if not analysis.startswith("⚠️"):
-            self._ai_cache[key] = (date.today(), embed)
+            self._ai_cache.set(key, embed)
         await interaction.followup.send(embed=embed)
 
 

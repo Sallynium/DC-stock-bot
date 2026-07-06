@@ -20,11 +20,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from datetime import date
 
 import pandas as pd
 
 from services import finmind, twse
+from services.dailycache import DailyCache
 
 logger = logging.getLogger(__name__)
 
@@ -50,15 +50,15 @@ class RankResult:
     items: list[RankItem]
 
 
-_rank_cache: dict[str, tuple[date, RankResult]] = {}
+_rank_cache: DailyCache[RankResult] = DailyCache()
 
 
 async def run_rank(rank_type: str) -> RankResult:
-    """執行排行榜查詢 (帶當日快取)。rank_type ∈ {join, ratio, breakout}。"""
-    today = date.today()
+    """執行排行榜查詢 (帶當日快取，15:30 盤後發布線見 DailyCache)。
+    rank_type ∈ {join, ratio, breakout}。"""
     cached = _rank_cache.get(rank_type)
-    if cached and cached[0] == today:
-        return cached[1]
+    if cached is not None:
+        return cached
 
     runner = {
         "join": _rank_join,
@@ -67,7 +67,7 @@ async def run_rank(rank_type: str) -> RankResult:
     }[rank_type]
     result = await runner()
     if result.items:
-        _rank_cache[rank_type] = (today, result)
+        _rank_cache.set(rank_type, result)
     return result
 
 

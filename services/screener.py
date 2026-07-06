@@ -27,6 +27,7 @@ from datetime import date
 import pandas as pd
 
 from services import finmind, indicators, twse
+from services.dailycache import DailyCache
 
 logger = logging.getLogger(__name__)
 
@@ -52,15 +53,15 @@ class ScreenResult:
 
 
 # 當日快取：免費版額度下，同策略一天只跑一次全市場掃描
-_screen_cache: dict[str, tuple[date, ScreenResult]] = {}
+_screen_cache: DailyCache[ScreenResult] = DailyCache()
 
 
 async def run_screen(strategy: str) -> ScreenResult:
-    """執行策略初篩 (帶當日快取)。strategy ∈ {value, momentum, dividend}。"""
-    today = date.today()
+    """執行策略初篩 (帶當日快取，15:30 盤後發布線見 DailyCache)。
+    strategy ∈ {value, momentum, dividend}。"""
     cached = _screen_cache.get(strategy)
-    if cached and cached[0] == today:
-        return cached[1]
+    if cached is not None:
+        return cached
 
     runner = {
         "value": _screen_value,
@@ -69,7 +70,7 @@ async def run_screen(strategy: str) -> ScreenResult:
     }[strategy]
     result = await runner()
     if result.candidates:
-        _screen_cache[strategy] = (today, result)
+        _screen_cache.set(strategy, result)
     return result
 
 

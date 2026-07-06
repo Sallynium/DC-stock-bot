@@ -74,13 +74,23 @@ class ScreenerCog(commands.Cog):
         result = await screener.run_screen(key)
 
         if not result.candidates:
+            # data_date 為空 = 數據源取得失敗；有日期 = 真的沒有標的通過。
+            # 兩者必須區分：把數據故障包裝成「紀律性空手」會誤導交易決策。
+            if not result.data_date:
+                description = (
+                    f"🎯 篩選策略：{label}\n（{rule}）\n\n"
+                    "⚠️ 數據源暫時無法取得（證交所/FinMind 連線異常），"
+                    "本次篩選未能執行，請稍後再試。"
+                )
+            else:
+                description = (
+                    f"🎯 篩選策略：{label}\n（{rule}）\n\n"
+                    f"今日全市場沒有任何標的通過量化硬指標（數據基準日 {result.data_date}）。\n"
+                    "不硬選、不降標 — 空手觀望也是紀律的一部分。"
+                )
             embed = discord.Embed(
                 title="🤖 StockMaster AI 智選三強日報",
-                description=(
-                    f"🎯 篩選策略：{label}\n（{rule}）\n\n"
-                    "今日全市場沒有任何標的通過量化硬指標。\n"
-                    "不硬選、不降標 — 空手觀望也是紀律的一部分。"
-                ),
+                description=description,
                 color=discord.Color.dark_grey(),
             )
             embed.set_footer(text=FOOTER_TEXT)

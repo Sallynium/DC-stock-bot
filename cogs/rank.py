@@ -41,9 +41,20 @@ FOOTER_TEXT = "TWSE 官方數據 · 量化籌碼排行 · 僅供研究參考，�
 def _build_embed(rank_type: str, result: rank.RankResult) -> discord.Embed:
     label, rule, color = RANK_META[rank_type]
     if not result.items:
+        # data_date 為空 = 數據源取得失敗；有日期 = 真的沒有標的通過篩選。
+        # 兩者必須區分，數據故障不能被誤讀成「今天市場沒有訊號」。
+        if not result.data_date:
+            description = (
+                f"（{rule}）\n\n⚠️ 數據源暫時無法取得，本次排行未能產出，請稍後再試。"
+            )
+        else:
+            description = (
+                f"（{rule}）\n\n今日全市場沒有任何標的通過篩選條件"
+                f"（數據基準日 {result.data_date}）。"
+            )
         embed = discord.Embed(
             title=label,
-            description=f"（{rule}）\n\n今日全市場沒有任何標的通過篩選條件。",
+            description=description,
             color=discord.Color.dark_grey(),
         )
         embed.set_footer(text=FOOTER_TEXT)

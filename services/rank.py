@@ -66,7 +66,9 @@ async def run_rank(rank_type: str) -> RankResult:
         "breakout": _rank_breakout,
     }[rank_type]
     result = await runner()
-    if result.items:
+    # data_date 非空代表數據源正常 (即使真的沒有標的通過也可快取)；
+    # 空字串代表取得失敗，不快取，讓使用者可立即重試
+    if result.items or result.data_date:
         _rank_cache.set(rank_type, result)
     return result
 
@@ -146,7 +148,9 @@ async def _rank_ratio() -> RankResult:
     day_all_task = twse.fetch_stock_day_all()
     qfiis_days, day_all = await asyncio.gather(qfiis_task, day_all_task)
     if len(qfiis_days) < 2 or day_all.empty or not universe:
-        return RankResult("ratio", qfiis_days[0][0] if qfiis_days else "", [])
+        # 湊不滿 2 個交易日屬「數據不足」而非「沒有標的通過」，
+        # data_date 留空以標記失敗 (不快取、cog 顯示數據源異常訊息)
+        return RankResult("ratio", "", [])
     data_date, today_df = qfiis_days[0]
     _, prev_df = qfiis_days[1]
 

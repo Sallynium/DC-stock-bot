@@ -69,7 +69,9 @@ async def run_screen(strategy: str) -> ScreenResult:
         "dividend": _screen_dividend,
     }[strategy]
     result = await runner()
-    if result.candidates:
+    # data_date 非空代表數據源正常 (真沒標的通過也可快取，免得整天重掃燒配額)；
+    # 空字串代表取得失敗，不快取，讓使用者可立即重試
+    if result.candidates or result.data_date:
         _screen_cache.set(strategy, result)
     return result
 
@@ -160,7 +162,9 @@ async def _screen_momentum() -> ScreenResult:
     universe = await twse.get_universe()
     days = await twse.fetch_t86_days(need=5)
     if len(days) < 5 or not universe:
-        return ScreenResult("momentum", days[0][0] if days else "", 0, [])
+        # 湊不滿 5 個交易日屬「數據不足」而非「沒有標的通過」，
+        # data_date 留空以標記失敗 (不快取、cog 顯示數據源異常訊息)
+        return ScreenResult("momentum", "", 0, [])
     data_date = days[0][0]
 
     foreign_frames = [

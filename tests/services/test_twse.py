@@ -116,6 +116,27 @@ async def test_fetch_qfiis_days_skips_empty_days_until_need_met(monkeypatch):
     assert len(call_log) == 3  # 第 2 次探測到空資料被跳過，第 3 次才補滿第二筆
 
 
+async def test_collect_days_skips_weekends_without_fetching(monkeypatch):
+    sleep_mock = AsyncMock()
+    monkeypatch.setattr(twse.asyncio, "sleep", sleep_mock)
+    fetched_days = []
+
+    async def fake_fetch(day):
+        fetched_days.append(day)
+        return pd.DataFrame([{"stock_id": "1101"}])
+
+    # 2026-07-05 是週日：週日/週六都不應發出請求，直接跳到週五 (07-03)
+    days = await twse._collect_days(
+        fake_fetch, need=2, max_back=20, start=date(2026, 7, 5)
+    )
+
+    assert [d.isoformat() for d in fetched_days] == ["2026-07-03", "2026-07-02"]
+    assert [d for d, _ in days] == ["2026-07-03", "2026-07-02"]
+    assert all(d.weekday() < 5 for d in fetched_days)
+    # 收滿 need 即 break，最後一次成功收集後不再多睡禮貌性間隔
+    assert sleep_mock.await_count == 1
+
+
 async def test_get_universe_excludes_etf_and_warrants(monkeypatch):
     monkeypatch.setattr(twse, "_universe_cache", None)
     fake_info = pd.DataFrame(

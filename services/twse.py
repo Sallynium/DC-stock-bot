@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import ssl
+from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
 from typing import Any
 
@@ -217,36 +218,42 @@ async def fetch_qfiis(day: date) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-async def fetch_t86_days(need: int, max_back: int = 12) -> list[tuple[str, pd.DataFrame]]:
+async def _collect_days(
+    fetch_fn: Callable[[date], Awaitable[pd.DataFrame]],
+    need: int,
+    max_back: int,
+    start: date | None = None,
+) -> list[tuple[str, pd.DataFrame]]:
+    """往回收集最近 need 個交易日的單日快照 (最新在前)。
+
+    - 週六/週日必非交易日，直接跳過不發請求、不延遲。
+    - max_back 是往回探測的「日曆天數」上限：台股春節休市最長約 11 個
+      日曆天，20 天的視窗確保長假後仍湊得滿 need=5 個交易日。
+    - start 供測試注入起始日；正式路徑為今天。
+    """
+    days: list[tuple[str, pd.DataFrame]] = []
+    probe = start or date.today()
+    for _ in range(max_back):
+        if probe.weekday() < 5:
+            df = await fetch_fn(probe)
+            if not df.empty:
+                days.append((probe.isoformat(), df))
+                if len(days) >= need:
+                    break  # 收滿即停，不再多等禮貌性間隔
+            # 禮貌性間隔，避免對證交所連續密集請求
+            await asyncio.sleep(1.5)
+        probe -= timedelta(days=1)
+    return days
+
+
+async def fetch_t86_days(need: int, max_back: int = 20) -> list[tuple[str, pd.DataFrame]]:
     """往回收集最近 need 個交易日的 T86 日報 (最新在前)。"""
-    days: list[tuple[str, pd.DataFrame]] = []
-    probe = date.today()
-    for _ in range(max_back):
-        if len(days) >= need:
-            break
-        df = await fetch_t86(probe)
-        if not df.empty:
-            days.append((probe.isoformat(), df))
-        # 禮貌性間隔，避免對證交所連續密集請求
-        await asyncio.sleep(1.5)
-        probe -= timedelta(days=1)
-    return days
+    return await _collect_days(fetch_t86, need, max_back)
 
 
-async def fetch_qfiis_days(need: int, max_back: int = 12) -> list[tuple[str, pd.DataFrame]]:
+async def fetch_qfiis_days(need: int, max_back: int = 20) -> list[tuple[str, pd.DataFrame]]:
     """往回收集最近 need 個交易日的 MI_QFIIS 快照 (最新在前)。"""
-    days: list[tuple[str, pd.DataFrame]] = []
-    probe = date.today()
-    for _ in range(max_back):
-        if len(days) >= need:
-            break
-        df = await fetch_qfiis(probe)
-        if not df.empty:
-            days.append((probe.isoformat(), df))
-        # 禮貌性間隔，避免對證交所連續密集請求
-        await asyncio.sleep(1.5)
-        probe -= timedelta(days=1)
-    return days
+    return await _collect_days(fetch_qfiis, need, max_back)
 
 
 _COMMON_STOCK_RE = r"\d{4}"

@@ -15,6 +15,25 @@ FINMIND_API_KEY: str = os.getenv("FINMIND_API_KEY", "")
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
 FUGLE_API_KEY: str = os.getenv("FUGLE_API_KEY", "")  # 選填備用行情接口
 
+
+def env_bool(name: str, default: bool) -> bool:
+    """環境變數布林解析：false/0/no (不分大小寫) 為 False，true/1/yes 為 True。"""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    text = raw.strip().lower()
+    if text in ("false", "0", "no"):
+        return False
+    if text in ("true", "1", "yes"):
+        return True
+    return default
+
+
+# 永豐金 Shioaji (只作行情/查詢；simulation=True 為安全帶，行情數據仍為真實)
+SHIOAJI_API_KEY: str = os.getenv("SHIOAJI_API_KEY", "")
+SHIOAJI_SECRET_KEY: str = os.getenv("SHIOAJI_SECRET_KEY", "")
+SHIOAJI_SIMULATION: bool = env_bool("SHIOAJI_SIMULATION", default=True)
+
 # 資料庫連線：Zeabur PostgreSQL；本地開發 fallback 至 SQLite
 DATABASE_URL: str = os.getenv(
     "DATABASE_URL", "sqlite+aiosqlite:///stockbot.db"

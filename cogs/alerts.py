@@ -204,18 +204,31 @@ class AlertsCog(commands.Cog):
         for rule in rules:
             by_ticker.setdefault(rule.ticker, []).append(rule)
 
+        # 一次批量抓全部監控股的即時價 (Shioaji snapshot 一個 API 呼叫)
+        prices = await market.fetch_latest_prices(list(by_ticker))
+
         for ticker, ticker_rules in by_ticker.items():
             try:
-                await self._scan_ticker(ticker, ticker_rules)
+                await self._scan_ticker(ticker, ticker_rules, prices.get(ticker))
             except Exception:
                 logger.exception("掃描 %s 時發生未捕獲異常", ticker)
 
-    async def _scan_ticker(self, ticker: str, rules: list[AlertRule]) -> None:
-        intraday = await market.fetch_intraday_5m(ticker)
-        if intraday.empty or "close" not in intraday.columns:
-            logger.warning("無法取得 %s 盤中數據，本輪跳過", ticker)
-            return
-        latest_price = float(intraday["close"].iloc[-1])
+    async def _scan_ticker(
+        self, ticker: str, rules: list[AlertRule], snapshot_price: float | None
+    ) -> None:
+        needs_intraday = any(
+            r.condition_type in ("BREAK_DOWN_MA", "KD_GOLDEN_CROSS") for r in rules
+        )
+        intraday = pd.DataFrame()
+        if needs_intraday or snapshot_price is None:
+            intraday = await market.fetch_intraday_5m(ticker)
+
+        latest_price = snapshot_price
+        if latest_price is None:
+            if intraday.empty or "close" not in intraday.columns:
+                logger.warning("無法取得 %s 盤中數據，本輪跳過", ticker)
+                return
+            latest_price = float(intraday["close"].iloc[-1])
 
         needs_kd = any(r.condition_type == "KD_GOLDEN_CROSS" for r in rules)
         daily: pd.DataFrame | None = None
@@ -242,9 +255,13 @@ class AlertsCog(commands.Cog):
             if latest_price < float(rule.target_value):
                 return True, f"最新價 {latest_price:.2f} 已跌破目標價 {float(rule.target_value):.2f}"
         elif ctype == "BREAK_DOWN_MA" and rule.ma_period:
+            if intraday.empty or "close" not in intraday.columns:
+                return False, ""
             if indicators.is_break_down_ma(intraday["close"], latest_price, rule.ma_period):
                 return True, f"最新價 {latest_price:.2f} 實時跌破 MA{rule.ma_period}"
         elif ctype == "KD_GOLDEN_CROSS" and daily is not None and not daily.empty:
+            if intraday.empty or "high" not in intraday.columns:
+                return False, ""
             # 以日 K 歷史為基期，將最後一根替換為含今日最新價的即時數據
             df = daily.copy()
             today_high = float(intraday["high"].max())

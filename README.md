@@ -25,6 +25,7 @@ Discord 智能股市分析與精準觸價通知機器人 — 專為台股投資�
 | `/revenue <代號>` | AI 診斷月營收動能 |
 | `/sentiment <代號>` | AI 量化市場多空情緒 |
 | `/filter <策略>` | AI 智能選股三強：量化多因子全市場初篩 + Gemini 決選 3 檔 |
+| `/quote <代號>` | 即時報價：成交價/漲跌/量/買賣一檔 (Shioaji 即時行情) |
 
 ### `/filter` 選股策略 (模組 E)
 
@@ -45,6 +46,7 @@ Discord 智能股市分析與精準觸價通知機器人 — 專為台股投資�
 - discord.py v2 (Application Commands + Component Views + DynamicItem 持久按鈕)
 - PostgreSQL + SQLAlchemy async (本地開發自動 fallback SQLite)
 - FinMind API (籌碼/營收/新聞) + yfinance (盤中 5 分 K)
+- 永豐金 Shioaji API (即時報價/盤中 K 線；只作行情查詢，yfinance 備援)
 - Google GenAI SDK (`google-genai`, gemini-2.5-flash/pro)
 - APScheduler (Asia/Taipei Cron)
 
@@ -68,6 +70,7 @@ python bot.py
    - `DISCORD_TOKEN`、`FINMIND_API_KEY`、`GEMINI_API_KEY`
    - `DATABASE_URL=postgresql+asyncpg://user:password@host:port/database` (注意 `+asyncpg` 前綴)
    - `TZ=Asia/Taipei` (極其重要)
+   - `SHIOAJI_API_KEY`、`SHIOAJI_SECRET_KEY` (選填) — 未設定時即時行情自動 fallback yfinance
 4. 部署後 Bot 24 小時常駐，排程任務自動生效。
 
 ## Discord Bot 建立要點
@@ -94,7 +97,8 @@ db/
 services/
   indicators.py         # MA / KD 純數值計算 (與資料取得完全分離)
   finmind.py            # FinMind 異步客戶端 (指數退避 + 全市場快照)
-  market.py             # yfinance 盤中 5 分 K 快照
+  market.py             # 雙源行情 facade (Shioaji 優先 → yfinance 備援)
+  shioaji_client.py     # Shioaji 行情客戶端 (登入單例/snapshot/kbars，不下單)
   gemini_ai.py          # Gemini 三大角色 + 基金經理人決選 Prompt 引擎
   context_builder.py    # 模組 C Context Vector 構建
   screener.py           # 模組 E：量化多因子選股初篩引擎
@@ -103,4 +107,5 @@ cogs/
   daily_report.py       # 模組 B：盤後日報
   ai_analysis.py        # 模組 C：AI 分析 + 持久化按鈕
   screener.py           # 模組 E：/filter AI 智能選股三強
+  quote.py              # 模組 F：/quote 即時報價
 ```

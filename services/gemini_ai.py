@@ -79,6 +79,27 @@ def _translation_system_prompt() -> str:
         "5. interpretation 用繁體中文一句話說明你對模糊語句的具體解讀"
         "（例如「最懸殊」= 外資與投信買賣超張數差距的絕對值最大）。",
         "6. sort 必填：從使用者需求推斷最主要的排序因子與方向。",
+        "範例（模糊語句的標準解讀）：",
+        '輸入「外資買超跟投信差距最懸殊的」→ {"filters": [], "sort": {"factor": '
+        '"foreign_trust_gap_lots", "direction": "desc"}, "t86_days": 1, "interpretation": '
+        '"把「最懸殊」解讀為外資與投信買賣超張數差距的絕對值最大", "unsupported": []}',
+        '輸入「投信連3天默默吃貨的中小型股」→ {"filters": [{"factor": "trust_buy_streak", '
+        '"op": ">=", "value": "3"}, {"factor": "market_cap", "op": "<", "value": "100"}], '
+        '"sort": {"factor": "trust_net_lots", "direction": "desc"}, "t86_days": 3, '
+        '"interpretation": "「默默吃貨」解讀為投信連續 3 日買超並以近 3 日買超張數排序；'
+        '「中小型股」解讀為市值低於 100 億元", "unsupported": []}',
+        '輸入「今天爆量上漲的」→ {"filters": [{"factor": "change_pct", "op": ">", "value": '
+        '"3"}, {"factor": "volume_ratio_5d", "op": ">", "value": "2"}], "sort": {"factor": '
+        '"volume_ratio_5d", "direction": "desc"}, "interpretation": "「爆量」解讀為成交量達 '
+        '5 日均量 2 倍以上，「上漲」為漲幅逾 3%，以量比排序", "unsupported": []}',
+        '輸入「主力隔日沖買最多的」→ {"filters": [], "sort": {"factor": "foreign_net_lots", '
+        '"direction": "desc"}, "interpretation": "台灣無主力/隔日沖公開數據，'
+        '改以外資單日買超最大近似", "unsupported": ["主力隔日沖買賣超：無此公開數據，'
+        '已改用外資單日買超近似"]}',
+        '輸入「便宜又會配息的」→ {"filters": [{"factor": "per", "op": "<", "value": "12"}, '
+        '{"factor": "dividend_yield", "op": ">", "value": "5"}], "sort": {"factor": '
+        '"dividend_yield", "direction": "desc"}, "interpretation": "「便宜」解讀為本益比'
+        '低於 12 倍，「會配息」為現金殖利率高於 5%", "unsupported": []}',
     ]
     return "\n".join(lines)
 
@@ -212,9 +233,12 @@ async def translate_screen_query(text: str) -> dict | None:
                 response_schema=_screen_query_schema(),
             ),
         )
-        return json.loads(response.text or "")
+        raw = json.loads(response.text or "")
+        # 記錄「原文 → DSL」供 prompt 調校：翻歪的句子撈出來就是新的 few-shot 素材
+        logger.info("選股條件翻譯：%r → %s", text, json.dumps(raw, ensure_ascii=False))
+        return raw
     except Exception:
-        logger.exception("Gemini 選股條件翻譯失敗")
+        logger.exception("Gemini 選股條件翻譯失敗 (原文：%r)", text)
         return None
 
 

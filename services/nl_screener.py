@@ -216,16 +216,17 @@ async def execute(query: ScreenQuery) -> ScreenOutcome:
     qfiis_need_days = 2 if "foreign_ratio_delta" in used else 1
     need_bwibbu = bool(used & _BWIBBU_FACTORS)
 
+    # t86 與 bwibbu 一律抓：即使條件沒用到，也固定附進決選 context 當基本盤
+    # (皆為當日快取快照，重複查詢零額度消耗)。條件沒用到時視為 enrichment，
+    # 抓不到只略過附加數據、不讓整筆查詢失敗。
     tasks: dict = {
         "universe": twse.get_universe(),
         "day_all": twse.fetch_stock_day_all(),
+        "t86": twse.fetch_t86_days(need=t86_need_days if need_t86 else 1),
+        "bwibbu": twse.fetch_per_snapshot(),
     }
-    if need_t86:
-        tasks["t86"] = twse.fetch_t86_days(need=t86_need_days)
     if need_qfiis:
         tasks["qfiis"] = twse.fetch_qfiis_days(need=qfiis_need_days)
-    if need_bwibbu:
-        tasks["bwibbu"] = twse.fetch_per_snapshot()
 
     keys = list(tasks)
     results = dict(zip(keys, await asyncio.gather(*tasks.values())))
@@ -246,29 +247,31 @@ async def execute(query: ScreenQuery) -> ScreenOutcome:
     df["volume_lots"] = df["volume"].astype(float) / 1000
     df["industry"] = [universe[t][1] for t in df.index]
 
-    if need_bwibbu:
-        bw = results["bwibbu"]
-        if bw.empty:
-            return ScreenOutcome("", 0, [])
+    bw: pd.DataFrame = results["bwibbu"]
+    if need_bwibbu and bw.empty:
+        return ScreenOutcome("", 0, [])
+    if not bw.empty:
         bw = bw.drop_duplicates("stock_id", keep="last")
         bw_idx = bw.set_index(bw["stock_id"].astype(str))
         df["per"] = bw_idx["PER"]
         df["pbr"] = bw_idx["PBR"]
         df["dividend_yield"] = bw_idx["dividend_yield"]
 
-    if need_t86:
-        t86_frames: list = results["t86"]
-        if len(t86_frames) < t86_need_days:
-            return ScreenOutcome("", 0, [])
+    t86_frames: list = results["t86"]
+    if need_t86 and len(t86_frames) < t86_need_days:
+        return ScreenOutcome("", 0, [])
+    if t86_frames:
         foreign = [d.set_index(d["stock_id"].astype(str))["foreign_net"] for _, d in t86_frames]
         trust = [d.set_index(d["stock_id"].astype(str))["trust_net"] for _, d in t86_frames]
-        f_sum = _sum_frames(foreign[: query.t86_days], df.index)
-        t_sum = _sum_frames(trust[: query.t86_days], df.index)
+        span = min(query.t86_days, len(t86_frames))
+        f_sum = _sum_frames(foreign[:span], df.index)
+        t_sum = _sum_frames(trust[:span], df.index)
         df["foreign_net_lots"] = f_sum / 1000
         df["trust_net_lots"] = t_sum / 1000
         df["foreign_trust_gap_lots"] = (f_sum - t_sum).abs() / 1000
-        df["foreign_buy_streak"] = _streak(foreign, df.index)
-        df["trust_buy_streak"] = _streak(trust, df.index)
+        if used & _STREAK_FACTORS:
+            df["foreign_buy_streak"] = _streak(foreign, df.index)
+            df["trust_buy_streak"] = _streak(trust, df.index)
 
     if need_qfiis:
         qfiis_frames: list = results["qfiis"]
@@ -319,13 +322,21 @@ async def execute(query: ScreenQuery) -> ScreenOutcome:
     passed = len(df)
     top = df.head(MAX_CANDIDATES)
 
-    # facts：DSL 引用到的因子實際數值 (排序因子在前)，再補收盤/漲跌當基本盤
+    # facts：DSL 引用到的因子實際數值 (排序因子在前)，
+    # 再補固定基本盤 (價量 + 法人 + 估值)，讓 Gemini 決選理由有料可寫
     seen: set[str] = set()
     ordered = [
         f for f in [query.sort_factor, *(c.factor for c in query.filters)]
         if not (f in seen or seen.add(f))
     ]
-    ordered += [f for f in ("close", "change_pct") if f not in seen]
+    ordered += [
+        f
+        for f in (
+            "close", "change_pct", "foreign_net_lots", "trust_net_lots",
+            "per", "dividend_yield",
+        )
+        if f not in seen
+    ]
 
     candidates: list[Candidate] = []
     for ticker, row in top.iterrows():

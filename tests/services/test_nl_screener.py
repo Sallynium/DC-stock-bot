@@ -112,6 +112,9 @@ def _t86_frame(foreign: dict[str, float], trust: dict[str, float]) -> pd.DataFra
 def base_sources(monkeypatch):
     monkeypatch.setattr(twse, "get_universe", AsyncMock(return_value=UNIVERSE))
     monkeypatch.setattr(twse, "fetch_stock_day_all", AsyncMock(return_value=_day_all()))
+    # t86/bwibbu 一律會被抓 (決選 context 基本盤)；預設給空 → 視為 enrichment 軟失敗
+    monkeypatch.setattr(twse, "fetch_t86_days", AsyncMock(return_value=[]))
+    monkeypatch.setattr(twse, "fetch_per_snapshot", AsyncMock(return_value=pd.DataFrame()))
 
 
 def _query(filters=(), sort="foreign_trust_gap_lots", desc=True, t86_days=1):
@@ -244,14 +247,37 @@ async def test_execute_deep_sort_uses_finmind_and_notes_limit(base_sources, monk
     assert outcome.passed == 2
 
 
-async def test_execute_reports_source_failure(monkeypatch):
+async def test_execute_reports_source_failure(base_sources, monkeypatch):
     monkeypatch.setattr(twse, "get_universe", AsyncMock(return_value={}))
-    monkeypatch.setattr(twse, "fetch_stock_day_all", AsyncMock(return_value=_day_all()))
 
     outcome = await nl_screener.execute(_query(sort="volume_lots"))
 
     assert outcome.data_date == ""
     assert outcome.candidates == []
+
+
+async def test_enrichment_failure_does_not_fail_query(base_sources):
+    # 條件沒用到法人/估值 → t86/bwibbu 抓不到只略過附加數據，查詢照常成功
+    outcome = await nl_screener.execute(_query(sort="volume_lots"))
+
+    assert outcome.data_date == "2026-07-10"
+    assert [c.ticker for c in outcome.candidates] == ["1111", "2222", "3333"]
+
+
+async def test_facts_include_enrichment_bundle(base_sources, monkeypatch):
+    day1 = _t86_frame(foreign={"1111": 2_000_000}, trust={"1111": 500_000})
+    monkeypatch.setattr(twse, "fetch_t86_days", AsyncMock(return_value=[("2026-07-10", day1)]))
+    bw = pd.DataFrame(
+        {"stock_id": ["1111"], "PER": [10.0], "PBR": [1.0], "dividend_yield": [6.0]}
+    )
+    monkeypatch.setattr(twse, "fetch_per_snapshot", AsyncMock(return_value=bw))
+
+    outcome = await nl_screener.execute(_query(sort="volume_lots"))
+
+    facts = "；".join(outcome.candidates[0].facts)  # 1111 為成交量最大
+    assert "外資買賣超" in facts
+    assert "本益比" in facts
+    assert "殖利率" in facts
 
 
 # ── registry 一致性 ──────────────────────────────────────────────
@@ -271,3 +297,16 @@ def test_factor_menu_lists_every_factor():
     menu = nl_screener.factor_menu()
     for spec in nl_screener.FACTORS.values():
         assert spec.description in menu
+
+
+def test_translation_prompt_examples_use_valid_factors():
+    # few-shot 範例裡引用的因子名必須全部存在於 registry (防兩處漂移)
+    import re
+
+    from services import gemini_ai
+
+    prompt = gemini_ai._translation_system_prompt()
+    factors_in_examples = re.findall(r'"factor":\s*"([a-z0-9_]+)"', prompt)
+    assert factors_in_examples  # 範例必須存在
+    for factor in factors_in_examples:
+        assert factor in nl_screener.FACTORS

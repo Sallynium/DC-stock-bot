@@ -2,6 +2,9 @@
 
 Discord 智能股市分析與精準觸價通知機器人 — 專為台股投資人打造。
 
+> 開發者請先讀 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（架構說明書）
+> 與 [docs/handoff/](docs/handoff/) 最新一份交接文件。
+
 四維一體核心功能：
 
 | 模組 | 功能 | 觸發方式 |

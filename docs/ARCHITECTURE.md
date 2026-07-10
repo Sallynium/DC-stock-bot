@@ -1,0 +1,146 @@
+# StockMaster Bot 架構說明書
+
+最後更新：2026-07-10（涵蓋模組 A–G 與 Shioaji 行情整合、/推薦 自然語言選股）
+
+> 給接手開發者/AI：這份是全局地圖。動工前先讀這份 + 最新的
+> `docs/handoff/`，個別功能的設計決策見 `docs/superpowers/specs/`。
+
+## 1. 系統總覽
+
+```
+Discord 使用者
+   │  Slash Commands / Buttons
+   ▼
+bot.py ──── APScheduler (Asia/Taipei cron)
+   │              ├─ 盤中掃描 09:00-13:30 每5分 → cogs/alerts
+   │              └─ 盤後日報 15:30            → cogs/daily_report
+   ▼
+cogs/ (指令層：互動、Embed、defer/followup)
+   ▼
+services/ (引擎層：數據抓取、量化計算、AI prompt)
+   ▼
+四個外部數據源 + Gemini + PostgreSQL/SQLite
+```
+
+分層鐵律：**cogs 不直接打外部 API、services 不碰 Discord 物件**；
+數值計算（indicators.py）與數據取得完全分離。
+
+## 2. 功能模組
+
+| 模組 | 指令/觸發 | cog | service | 說明 |
+|---|---|---|---|---|
+| A 盤中監控 | `/alert_*`；排程每 5 分 | alerts.py | market, indicators | 觸價/KD交叉/跌破均線，批量 Shioaji snapshot 抓價 |
+| B 盤後日報 | `/track_*` `/report_now`；排程 15:30 | daily_report.py | finmind, context_builder | 法人籌碼 Embed 日報 |
+| C AI 股評 | `/why` `/revenue` `/sentiment` + 日報按鈕 | ai_analysis.py | gemini_ai, context_builder | 三大角色單股分析；DynamicItem 持久按鈕 |
+| D 互動 UI | 附掛於日報/排行訊息 | (跨 cog) | — | 重啟後仍可響應 (custom_id 正則路由) |
+| E 智能選股 | `/filter <三種策略>` | screener.py | screener, gemini_ai | 固定策略：全市場初篩 → Gemini 決選 3 檔 |
+| F 籌碼排行 | `/rank_join` `/rank_ratio` `/rank_breakout` | rank.py | rank, gemini_ai | Top 10 排行 + 資金流向題材按鈕 |
+| — 即時報價 | `/quote` | quote.py | shioaji_client, market | 交易所級報價，yfinance 備援 |
+| G 自然語言選股 | `/推薦 條件:<白話> 檔數:<1-10>` | recommend.py | nl_screener, gemini_ai | 白話 → 因子 DSL → 篩選 → 決選 N 檔 |
+
+## 3. 數據源分工（為什麼有四個源）
+
+| 數據源 | 用途 | 關鍵限制 |
+|---|---|---|
+| **TWSE** (`services/twse.py`) | 全市場單日快照：收盤行情 (STOCK_DAY_ALL)、估值 (BWIBBU_ALL)、法人日報 (T86)、外資持股 (MI_QFIIS) | 僅上市；OpenAPI 只有最新日、rwd 接口可帶歷史日期；**Python 3.13 需清 `VERIFY_X509_STRICT` 旗標**（憑證缺 SKI，twse.py 已處理勿動） |
+| **FinMind** (`services/finmind.py`) | 個股級深度數據：歷史日 K、財報 EPS、月營收、股利、新聞、股票池 (TaiwanStockInfo) | **免費版不能全市場快照**（不帶 data_id 回 400，Sponsor 專屬；TaiwanStockInfo 例外）；429/402 指數退避 |
+| **Shioaji** (`services/shioaji_client.py`) | 即時報價 snapshot（批量）、當日 1 分 K（重採樣 5 分） | 同步庫全部 `asyncio.to_thread`；登入單例；**`simulation=True` 固定預設**（金鑰有交易權限，此為安全帶）；**全 codebase 零下單路徑** |
+| **yfinance** (`services/market.py` 備援層) | Shioaji 故障/未設金鑰時的行情 fallback；日 K 歷史 | 有延遲、偶發抓不到 |
+
+`services/market.py` 是行情雙源 facade：**Shioaji 優先 → yfinance 備援**，
+對外函式簽名固定（`fetch_latest_prices` 批量 / `fetch_latest_price` /
+`fetch_intraday_5m` / `fetch_daily_history`），cogs 無感切換。
+
+**全市場掃描類功能（E/F/G）的標準路線**：TWSE 快照刷掉 95% →
+FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門）。
+
+## 4. Gemini 引擎 (`services/gemini_ai.py`)
+
+| 入口 | 模型 | 用途 |
+|---|---|---|
+| `analyze(kind, ctx)` | flash | 模組 C 三角色單股分析（含空值安全閥防幻覺） |
+| `analyze_theme(ctx)` | flash | 模組 F 排行榜題材歸納 |
+| `pick_top(ctx, n)` / `pick_three(ctx)` | pro (`GEMINI_FILTER_MODEL`) | 模組 E/G 基金經理人決選（多檔橫向比較，推理重） |
+| `translate_screen_query(text)` | flash | 模組 G 白話 → DSL（structured output，temperature 0） |
+
+防幻覺三道防線：① Context 只給結構化真實數據；② prompt 明令「嚴禁清單外股票/虛構數據」；
+③ 模組 G 的 `response_schema` 因子名 enum 鎖死白名單，翻不出的條件只能進 `unsupported`。
+失敗訊息一律 `⚠️` 開頭 → 呼叫端以此判斷「不快取、可重試」。
+
+翻譯層有 few-shot 範例 + 每次記 log（`原文 → DSL`），翻歪的句子從 log 撈出來
+加進範例即可迭代品質。
+
+## 5. 模組 G：/推薦 三段式（2026-07-10 新增）
+
+```
+白話條件 ─① Gemini 翻譯(schema 鎖白名單)→ DSL
+        ─② nl_screener.parse_query 驗證 → execute()
+             lazy 抓需要的快照 → 向量化過濾 → 排序
+             深度因子(均線/量比/營收YoY/EPS)僅驗證初篩前 30 檔
+             候選前 15 檔 + facts(條件因子值 + 固定基本盤:法人/估值)
+        ─③ gemini_ai.pick_top(ctx, N) → Embed
+             (含 AI 條件解讀 interpretation，供使用者驗證翻譯)
+```
+
+- `FACTORS` registry（nl_screener.py）是**單一事實來源**：schema enum、
+  因子選單、欄位計算全由此生成；有測試防兩處漂移。
+- 19 因子：快照層 15（價量/估值/法人 1-5 日/持股比/市值/產業）+ 深度層 4。
+- enrichment 軟失敗：條件沒用到的法人/估值基本盤抓不到只略過，不害整筆查詢。
+- NL 條件每次不同 → 結果不快取（底層快照有 DailyCache 頂著）。
+
+## 6. 快取策略
+
+| 快取 | 位置 | 失效邏輯 |
+|---|---|---|
+| 全市場快照 (day_all/per) | twse.py `_snapshot_cache` | `DailyCache`：**15:30 盤後發布線**（盤前抓的快照在 15:30 後自動失效重抓） |
+| 排行/選股結果 | rank.py、cogs/screener.py | 同上；數據源故障（data_date 空）不快取 |
+| 股票池 universe | twse.py | 當日 |
+| 個股名稱 | finmind.py `_name_cache` | 進程生命週期 |
+| Shioaji 登入 | shioaji_client.py `_api` 單例 | 呼叫失敗 `_reset()` → 下次自動重登 |
+
+## 7. 錯誤處理慣例
+
+- **數據源故障 ≠ 沒有標的通過**：`data_date == ""` 代表故障，必須顯示
+  「數據源異常」而非「今日無標的」——把故障包裝成紀律性空手會誤導交易決策。
+- 個股級批量檢查一律 `gather(return_exceptions=True)`：單檔失敗捨棄該檔，不拖垮整批。
+- cog 載入與 app command 有全域錯誤隔離（bot.py）。
+- 對外 API 全部帶指數退避；FinMind 4xx（429 除外）不重試。
+
+## 8. 資料庫與排程
+
+- SQLAlchemy async；`DATABASE_URL` 未設時 fallback SQLite（本地開發零設定）。
+- 表：`users_config`、`tracked_tickers`（日報追蹤）、`alert_rules`（監控規則，UUID 主鍵）。
+- APScheduler（`config.TAIPEI_TZ`）：盤中掃描 cron、13:35 觸發標記重設、15:30 日報；
+  `on_ready` 有排程器自我修復檢查。
+
+## 9. 安全鐵則
+
+1. **零下單**：全 codebase 禁 `place_order`/`StockOrder`
+   （唯一例外 `scripts/shioaji_cert_test.py`）。驗收指令：
+   `Select-String -Path services\*.py,cogs\*.py,bot.py -Pattern "place_order|StockOrder"` 應無實碼命中。
+2. Shioaji `simulation=True` 預設不准改；金鑰只放 `.env`（已 gitignore）。
+3. 所有 AI 產出附「非投資建議」免責 footer。
+
+## 10. 測試與開發環境
+
+- pytest（asyncio auto 模式，見 pytest.ini），目前 **80 個測試**；
+  執行：`.venv\Scripts\python.exe -m pytest -q`。
+- **一律用 `.venv\Scripts\python.exe`**：PATH 上裸的 `python`（D:\Python36，
+  實為 3.13.2）沒裝依賴。
+- Windows 主控台 cp950：印中文的腳本先 `$env:PYTHONIOENCODING='utf-8'`。
+- PowerShell 5.1 沒有 `&&`。
+- 測試慣例：monkeypatch + AsyncMock；模組級快取/單例用 autouse fixture 重置。
+- 部署：Zeabur（Dockerfile 自動偵測），環境變數見 `.env.example`。
+
+## 11. 文件地圖
+
+```
+docs/
+  ARCHITECTURE.md              ← 本檔（全局地圖）
+  handoff/                     ← 交接文件（看最新日期那份）
+  superpowers/specs/           ← 各功能設計決策 (brainstorming 產出)
+  superpowers/plans/           ← 逐步實作計畫 (可交給低階模型照抄執行)
+```
+
+大型功能的開發流程：brainstorming（釐清需求+設計）→ spec → plan →
+feature branch + TDD → 全套測試綠 → merge main → push。

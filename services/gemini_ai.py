@@ -5,12 +5,14 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 
 from google import genai
 from google.genai import types
 
 import config
+from services.nl_screener import FACTORS
 
 logger = logging.getLogger(__name__)
 
@@ -40,19 +42,79 @@ SYSTEM_PROMPTS = {
 }
 
 
-FILTER_SYSTEM_PROMPT = (
-    "你是一位頂尖的基金經理人。使用者會提供一份已通過量化因子初選的台股候選清單，"
-    "內含每一檔的籌碼、技術與基本面關鍵數據。"
-    "請根據籌碼集中度、產業前景趨勢與技術面位階進行多維度綜合評估，"
-    "精選出最具爆發力或最穩健的 3 檔「今日推薦股」（若候選不足 3 檔則全數分析）。"
-    "嚴禁推薦清單以外的股票、嚴禁虛構清單中不存在的數據。"
-    "每一檔輸出格式嚴格遵守：\n"
-    "【股票代號 股票名稱】\n"
-    "推薦指數：⭐⭐⭐⭐⭐（1~5 顆星）\n"
-    "獲選核心理由：（從籌碼面、技術面、基本面各點出一個非選不可的關鍵數據）\n"
-    "風險提示：（高手最看重風險，點出防守價位或潛在利空）\n"
-    "全文控制在 900 字以內，嚴禁廢話。"
-)
+def _filter_system_prompt(count: int) -> str:
+    """基金經理人決選 prompt：/filter 固定 3 檔，/推薦 可指定 1-10 檔。"""
+    return (
+        "你是一位頂尖的基金經理人。使用者會提供一份已通過量化因子初選的台股候選清單，"
+        "內含每一檔的籌碼、技術與基本面關鍵數據。"
+        "請根據籌碼集中度、產業前景趨勢與技術面位階進行多維度綜合評估，"
+        f"精選出最具爆發力或最穩健的 {count} 檔「今日推薦股」（若候選不足 {count} 檔則全數分析）。"
+        "嚴禁推薦清單以外的股票、嚴禁虛構清單中不存在的數據。"
+        "每一檔輸出格式嚴格遵守：\n"
+        "【股票代號 股票名稱】\n"
+        "推薦指數：⭐⭐⭐⭐⭐（1~5 顆星）\n"
+        "獲選核心理由：（從籌碼面、技術面、基本面各點出一個非選不可的關鍵數據）\n"
+        "風險提示：（高手最看重風險，點出防守價位或潛在利空）\n"
+        f"全文控制在 {300 * count} 字以內，嚴禁廢話。"
+    )
+
+
+def _translation_system_prompt() -> str:
+    """白話選股條件 → DSL 的翻譯 prompt (因子清單由 FACTORS 生成)。"""
+    lines = [
+        "你是台股量化選股條件翻譯器，把使用者的白話選股需求翻譯成 JSON 篩選指令。",
+        "可用因子（factor 只能從下列名稱挑選）：",
+    ]
+    for name, spec in FACTORS.items():
+        deep_tag = "（深度因子，僅驗證初篩前 30 檔）" if spec.layer == "deep" else ""
+        lines.append(f"- {name}: {spec.description}{deep_tag}")
+    lines += [
+        "規則：",
+        "1. 所有 filters 之間為 AND 關係，不支援 OR。",
+        "2. value 一律輸出字串：數字因子填數字，ma_bullish 填 true/false，industry 填產業別名稱。",
+        "3. 使用者提到「近 N 日 / 連 N 天」的法人買賣超時，設定 t86_days=N（1-5）。",
+        "4. 台灣沒有的公開數據（如投顧買賣超、主力進出、隔日沖）嚴禁硬翻："
+        "改用最接近的可用因子並在 unsupported 中說明原文條件與替代方式；"
+        "完全無法替代就只寫進 unsupported、不要產生對應 filter。",
+        "5. interpretation 用繁體中文一句話說明你對模糊語句的具體解讀"
+        "（例如「最懸殊」= 外資與投信買賣超張數差距的絕對值最大）。",
+        "6. sort 必填：從使用者需求推斷最主要的排序因子與方向。",
+    ]
+    return "\n".join(lines)
+
+
+def _screen_query_schema() -> types.Schema:
+    """DSL 的 structured output schema：因子名以 enum 鎖死在白名單內。"""
+    factor_enum = list(FACTORS)
+    condition = types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "factor": types.Schema(type=types.Type.STRING, enum=factor_enum),
+            "op": types.Schema(type=types.Type.STRING, enum=list((">", ">=", "<", "<=", "==", "!="))),
+            "value": types.Schema(type=types.Type.STRING),
+        },
+        required=["factor", "op", "value"],
+    )
+    return types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "filters": types.Schema(type=types.Type.ARRAY, items=condition),
+            "sort": types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "factor": types.Schema(type=types.Type.STRING, enum=factor_enum),
+                    "direction": types.Schema(type=types.Type.STRING, enum=["desc", "asc"]),
+                },
+                required=["factor", "direction"],
+            ),
+            "t86_days": types.Schema(type=types.Type.INTEGER),
+            "interpretation": types.Schema(type=types.Type.STRING),
+            "unsupported": types.Schema(
+                type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)
+            ),
+        },
+        required=["sort", "interpretation"],
+    )
 
 
 THEME_SYSTEM_PROMPT = (
@@ -113,19 +175,47 @@ async def analyze(kind: str, context: str) -> str:
     )
 
 
-async def pick_three(context: str) -> str:
-    """基金經理人三強決選：從量化初篩候選清單中精選 3 檔 (模組 E)。
+async def pick_top(context: str, count: int) -> str:
+    """基金經理人決選：從量化篩選候選清單中精選 count 檔 (模組 E / G)。
 
     使用 GEMINI_FILTER_MODEL (預設 gemini-2.5-pro)：
     多檔橫向比較的推理負載遠高於單股分析，值得用 Pro 級模型。
     """
     return await _generate(
         config.GEMINI_FILTER_MODEL,
-        FILTER_SYSTEM_PROMPT,
+        _filter_system_prompt(count),
         context,
-        log_label="Gemini 三強決選",
+        log_label="Gemini 決選",
         fail_message="⚠️ AI 決選引擎暫時無法回應，請稍後再試。",
     )
+
+
+async def pick_three(context: str) -> str:
+    """三強決選 (/filter 沿用的固定 3 檔入口)。"""
+    return await pick_top(context, 3)
+
+
+async def translate_screen_query(text: str) -> dict | None:
+    """白話選股條件 → DSL dict (模組 G 第 1 段)。失敗回 None。
+
+    structured output：response_schema 的因子 enum 鎖死白名單，
+    Gemini 無法產出白名單以外的因子；用 flash 級即可 (schema 已強約束)。
+    """
+    try:
+        response = await _get_client().aio.models.generate_content(
+            model=config.GEMINI_MODEL,
+            contents=text,
+            config=types.GenerateContentConfig(
+                system_instruction=_translation_system_prompt(),
+                temperature=0.0,
+                response_mime_type="application/json",
+                response_schema=_screen_query_schema(),
+            ),
+        )
+        return json.loads(response.text or "")
+    except Exception:
+        logger.exception("Gemini 選股條件翻譯失敗")
+        return None
 
 
 async def analyze_theme(context: str) -> str:

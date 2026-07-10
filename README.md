@@ -26,6 +26,17 @@ Discord 智能股市分析與精準觸價通知機器人 — 專為台股投資�
 | `/sentiment <代號>` | AI 量化市場多空情緒 |
 | `/filter <策略>` | AI 智能選股三強：量化多因子全市場初篩 + Gemini 決選 3 檔 |
 | `/quote <代號>` | 即時報價：成交價/漲跌/量/買賣一檔 (Shioaji 即時行情) |
+| `/推薦 <條件> [檔數]` | AI 自然語言選股：白話描述條件，AI 翻譯成量化因子後全市場篩選並決選 1-10 檔 |
+
+### `/推薦` 自然語言選股 (模組 G)
+
+用白話自訂條件，例：`/推薦 條件:外資買超跟投信差距最懸殊的 檔數:5`。
+Gemini structured output 把語句翻成「白名單因子 DSL」(因子 enum 鎖死，
+無法引用不存在的數據；如「投顧買賣超」會誠實回報無此公開數據)，
+Python 對全市場向量化篩選後交給 Gemini 決選。可用因子：法人買賣超
+(可回溯 1-5 日/差距/連買天數)、外資持股比例與日增、收盤/漲跌/量/市值、
+PER/PBR/殖利率、產業別；深度因子 (均線多頭排列/量比/營收 YoY/近四季 EPS)
+僅驗證初篩前 30 檔。Embed 會印出 AI 的條件解讀供驗證。範圍：上市普通股。
 
 ### `/filter` 選股策略 (模組 E)
 
@@ -99,13 +110,19 @@ services/
   finmind.py            # FinMind 異步客戶端 (指數退避 + 全市場快照)
   market.py             # 雙源行情 facade (Shioaji 優先 → yfinance 備援)
   shioaji_client.py     # Shioaji 行情客戶端 (登入單例/snapshot/kbars，不下單)
-  gemini_ai.py          # Gemini 三大角色 + 基金經理人決選 Prompt 引擎
+  twse.py               # 證交所全市場快照 (OpenAPI + T86/QFIIS 日報)
+  dailycache.py         # 共用當日快取 (15:30 盤後發布線)
+  gemini_ai.py          # Gemini 角色 Prompt 引擎 + DSL 翻譯 (structured output)
   context_builder.py    # 模組 C Context Vector 構建
   screener.py           # 模組 E：量化多因子選股初篩引擎
+  rank.py               # 模組 F：籌碼排行引擎
+  nl_screener.py        # 模組 G：白名單因子 DSL 執行引擎
 cogs/
   alerts.py             # 模組 A：觸價/指標監控
   daily_report.py       # 模組 B：盤後日報
   ai_analysis.py        # 模組 C：AI 分析 + 持久化按鈕
   screener.py           # 模組 E：/filter AI 智能選股三強
+  rank.py               # 模組 F：/rank_* 籌碼排行
   quote.py              # 模組 F：/quote 即時報價
+  recommend.py          # 模組 G：/推薦 自然語言選股
 ```

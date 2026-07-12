@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 from cogs import recommend
 from services.nl_screener import Candidate, ScreenOutcome, ScreenQuery
 
@@ -52,3 +55,38 @@ def test_no_match_message_includes_factor_menu():
     assert "投顧買賣超" in message
     assert "可用的篩選因子" in message
     assert len(message) <= 2000
+
+
+def _fake_interaction():
+    return SimpleNamespace(
+        response=SimpleNamespace(defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+
+async def test_recommend_short_circuits_when_all_conditions_unsupported(monkeypatch):
+    # 翻譯 schema 強制回傳合法排序因子，「整句超出範圍」會以空 filters + 非空
+    # unsupported 通過驗證；此時跑全市場等於無條件掃描，必須短路
+    raw = {
+        "filters": [],
+        "sort": {"factor": "close", "direction": "desc"},
+        "interpretation": "此工具無法查詢即時台指期貨價格",
+        "unsupported": ["查詢即時台指期貨價格：超出選股條件翻譯器範圍"],
+    }
+    monkeypatch.setattr(
+        recommend.gemini_ai, "translate_screen_query", AsyncMock(return_value=raw)
+    )
+    execute_mock = AsyncMock()
+    monkeypatch.setattr(recommend.nl_screener, "execute", execute_mock)
+    pick_mock = AsyncMock()
+    monkeypatch.setattr(recommend.gemini_ai, "pick_top", pick_mock)
+
+    interaction = _fake_interaction()
+    cog = recommend.RecommendCog(bot=None)
+    await recommend.RecommendCog.recommend.callback(cog, interaction, "查即時台指期報價", 5)
+
+    execute_mock.assert_not_awaited()
+    pick_mock.assert_not_awaited()
+    message = interaction.followup.send.await_args.args[0]
+    assert "條件無法對應" in message
+    assert "台指期" in message

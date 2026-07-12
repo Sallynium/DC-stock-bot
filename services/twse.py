@@ -204,7 +204,13 @@ async def fetch_qfiis(day: date) -> pd.DataFrame:
     """
     payload = await _get_json(
         f"{RWD_BASE}/fund/MI_QFIIS",
-        params={"date": day.strftime("%Y%m%d"), "response": "json"},
+        params={
+            "date": day.strftime("%Y%m%d"),
+            # 不帶 selectType 時 TWSE 只回第一個產業分類 (約 8 檔水泥股)，
+            # 必須明確要求全市場 (不含權證)，比照 fetch_t86
+            "selectType": "ALLBUT0999",
+            "response": "json",
+        },
     )
     if not payload or payload.get("stat") != "OK":
         return pd.DataFrame()

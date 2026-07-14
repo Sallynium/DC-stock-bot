@@ -125,6 +125,13 @@ class RecommendCog(commands.Cog):
 
         context = nl_screener.build_context(query, outcome)
         analysis = await gemini_ai.pick_top(context, min(檔數, len(outcome.candidates)))
+        if analysis.startswith("⚠️"):
+            # 慣例：⚠️ 開頭 = 可重試錯誤 (services/gemini_ai)，不得混進結果 Embed
+            await interaction.followup.send(
+                f"{analysis}\n（量化篩選已完成，{outcome.passed} 檔通過；"
+                "重新執行相同條件即可再次決選。）"
+            )
+            return
         await interaction.followup.send(embed=build_result_embed(query, outcome, analysis))
 
 

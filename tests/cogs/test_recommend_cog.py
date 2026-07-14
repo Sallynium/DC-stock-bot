@@ -90,3 +90,29 @@ async def test_recommend_short_circuits_when_all_conditions_unsupported(monkeypa
     message = interaction.followup.send.await_args.args[0]
     assert "條件無法對應" in message
     assert "台指期" in message
+
+
+async def test_recommend_sends_error_text_when_pick_top_fails(monkeypatch):
+    raw = {
+        "filters": [{"factor": "per", "op": "<", "value": "12"}],
+        "sort": {"factor": "dividend_yield", "direction": "desc"},
+        "interpretation": "本益比低於 12 倍，依殖利率排序",
+        "unsupported": [],
+    }
+    monkeypatch.setattr(
+        recommend.gemini_ai, "translate_screen_query", AsyncMock(return_value=raw)
+    )
+    monkeypatch.setattr(recommend.nl_screener, "execute", AsyncMock(return_value=_outcome()))
+    monkeypatch.setattr(
+        recommend.gemini_ai,
+        "pick_top",
+        AsyncMock(return_value="⚠️ AI 決選引擎暫時無法回應，請稍後再試。"),
+    )
+
+    interaction = _fake_interaction()
+    cog = recommend.RecommendCog(bot=None)
+    await recommend.RecommendCog.recommend.callback(cog, interaction, "便宜又會配息", 5)
+
+    call = interaction.followup.send.await_args
+    assert "embed" not in call.kwargs  # 失敗不得包進成功樣式的結果 Embed
+    assert call.args[0].startswith("⚠️")

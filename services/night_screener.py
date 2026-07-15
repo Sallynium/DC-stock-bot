@@ -193,3 +193,101 @@ def _technical_verdict(price: pd.DataFrame, data_date: str) -> tuple[str, dict]:
         "osc": float(osc.iloc[-1]),
         "osc_prev": float(osc.iloc[-2]),
     }
+
+
+# ── 漏斗執行 ────────────────────────────────────────────────────
+
+
+async def execute() -> NightScanResult:
+    """全市場掃描：連買初篩 → 前 DEEP_CAP 檔深度驗證 → 通過清單。"""
+    universe = await twse.get_universe()
+    twse_days, tpex_days = await asyncio.gather(
+        twse.fetch_t86_days(need=STREAK_WINDOW),
+        tpex.fetch_inst_days(need=STREAK_WINDOW),
+    )
+    if not universe or len(twse_days) < STREAK_WINDOW or len(tpex_days) < STREAK_WINDOW:
+        return NightScanResult(data_date="")
+    merged = _merge_days(twse_days, tpex_days)
+    if merged is None:
+        return NightScanResult(data_date="")
+    data_date = merged[0][0]
+
+    twse_ids = set(twse_days[0][1]["stock_id"].astype(str)) if not twse_days[0][1].empty else set()
+    latest_ids = merged[0][1]["stock_id"].astype(str) if not merged[0][1].empty else pd.Series(dtype=str)
+    ids = [s for s in dict.fromkeys(latest_ids) if s in universe]
+    if not ids:
+        return NightScanResult(data_date=data_date)
+    index = pd.Index(ids)
+
+    table = _streak_table(merged, index)
+    hits = table[
+        (table["trust_streak"] >= TRUST_STREAK)
+        | (table["foreign_streak"] >= FOREIGN_STREAK)
+    ].sort_values(["trust_streak", "trust_net_3d"], ascending=[False, False])
+    streak_passed = len(hits)
+    shortlist = hits.head(DEEP_CAP)
+
+    sem = asyncio.Semaphore(CONCURRENCY)
+
+    async def check(ticker: str, row: pd.Series) -> tuple[str, NightCandidate | None]:
+        async with sem:
+            rev = await finmind.fetch_month_revenue(ticker, months=14)
+        ok, yoy, mom = _revenue_ok(rev)
+        if not ok:
+            return "rev", None
+        async with sem:
+            price = await finmind.fetch_daily_price(ticker, days=120)
+        verdict, tech = _technical_verdict(price, data_date)
+        if verdict != "pass":
+            return verdict, None
+        name, industry = universe[ticker]
+        market = "上市" if ticker in twse_ids else "上櫃"
+        facts = [
+            f"收盤 {tech['close']:.2f}｜量為 5 日均量 {tech['vol_ratio']:.2f} 倍（窒息量）",
+            (
+                f"投信連買 {int(row['trust_streak'])} 天、外資連買 {int(row['foreign_streak'])} 天"
+                f"（近 3 日投信買超 {row['trust_net_3d'] / 1000:+,.0f} 張）"
+            ),
+            (
+                f"MACD 綠柱收斂 {tech['osc_prev']:.2f} → {tech['osc']:.2f}｜"
+                f"K {tech['k']:.1f} / D {tech['d']:.1f}"
+            ),
+            f"月營收 YoY {yoy:+.1f}%、MoM {mom:+.1f}%",
+        ]
+        return "pass", NightCandidate(ticker, name, industry, market, facts)
+
+    results = await asyncio.gather(
+        *(check(str(t), row) for t, row in shortlist.iterrows()),
+        return_exceptions=True,
+    )
+
+    candidates: list[NightCandidate] = []
+    revenue_passed = 0
+    mismatch = 0
+    for r in results:
+        if isinstance(r, BaseException):
+            logger.warning("夜掃個股深度檢查失敗，已跳過該檔：%s", r)
+            continue
+        tag, cand = r
+        if tag == "mismatch":
+            mismatch += 1
+            continue
+        if tag in ("fail", "pass"):
+            revenue_passed += 1
+        if tag == "pass" and cand is not None:
+            candidates.append(cand)
+
+    deep_checked = len(shortlist)
+    if deep_checked and mismatch == deep_checked:
+        # FinMind 與法人日報基準日整批不一致 → 數據源異常，嚴禁包裝成零檔通過
+        logger.warning("夜掃 %d 檔深度驗證全因日期不一致跳過，回報數據源異常", mismatch)
+        return NightScanResult(data_date="")
+
+    return NightScanResult(
+        data_date=data_date,
+        streak_passed=streak_passed,
+        deep_checked=deep_checked,
+        revenue_passed=revenue_passed,
+        skipped_mismatch=mismatch,
+        candidates=candidates,
+    )

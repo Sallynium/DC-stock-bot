@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import pandas as pd
 
 from services import night_screener
@@ -138,3 +140,99 @@ def test_volume_dry_true_only_below_5d_average():
         pd.Series([100.0, 100.0, 100.0, 100.0, 100.0, 150.0])
     )
     assert wet is False
+
+
+# ── execute() 整合 ───────────────────────────────────────────
+
+def _five_days(rows_fn):
+    return [
+        (f"2026-07-{9 - i:02d}", pd.DataFrame(rows_fn()))
+        for i in range(5)
+    ]
+
+
+def _patch_sources(monkeypatch, *, universe, twse_rows, tpex_rows):
+    monkeypatch.setattr(
+        night_screener.twse, "get_universe", AsyncMock(return_value=universe)
+    )
+    monkeypatch.setattr(
+        night_screener.twse, "fetch_t86_days", AsyncMock(return_value=_five_days(twse_rows))
+    )
+    monkeypatch.setattr(
+        night_screener.tpex, "fetch_inst_days", AsyncMock(return_value=_five_days(tpex_rows))
+    )
+
+
+async def test_execute_full_funnel_pass(monkeypatch):
+    universe = {"2330": ("台積電", "半導體業"), "3081": ("聯亞", "光電業")}
+    _patch_sources(
+        monkeypatch,
+        universe=universe,
+        twse_rows=lambda: [{"stock_id": "2330", "foreign_net": 1000.0, "trust_net": 1000.0}],
+        tpex_rows=lambda: [{"stock_id": "3081", "foreign_net": 1000.0, "trust_net": 2000.0}],
+    )
+    monkeypatch.setattr(
+        night_screener.finmind,
+        "fetch_month_revenue",
+        AsyncMock(return_value=_rev([(2025, 6, 100.0), (2026, 5, 100.0), (2026, 6, 130.0)])),
+    )
+    monkeypatch.setattr(
+        night_screener.finmind, "fetch_daily_price", AsyncMock(return_value=pd.DataFrame({"x": [1]}))
+    )
+    tech = {"close": 50.0, "vol_ratio": 0.6, "k": 42.0, "d": 40.0, "osc": -0.5, "osc_prev": -1.2}
+    monkeypatch.setattr(
+        night_screener, "_technical_verdict", lambda price, d: ("pass", tech)
+    )
+
+    result = await night_screener.execute()
+
+    assert result.data_date == "2026-07-09"
+    assert result.streak_passed == 2
+    assert result.deep_checked == 2
+    assert result.revenue_passed == 2
+    assert len(result.candidates) == 2
+    # 投信近 3 日買超較大的 3081 排前
+    assert result.candidates[0].ticker == "3081"
+    assert result.candidates[0].market == "上櫃"
+    assert result.candidates[1].market == "上市"
+    assert any("窒息量" in f for f in result.candidates[0].facts)
+
+
+async def test_execute_anomaly_when_days_insufficient(monkeypatch):
+    universe = {"2330": ("台積電", "半導體業")}
+    monkeypatch.setattr(night_screener.twse, "get_universe", AsyncMock(return_value=universe))
+    monkeypatch.setattr(night_screener.twse, "fetch_t86_days", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        night_screener.tpex,
+        "fetch_inst_days",
+        AsyncMock(return_value=_five_days(lambda: [{"stock_id": "3081", "foreign_net": 1.0, "trust_net": 1.0}])),
+    )
+
+    result = await night_screener.execute()
+
+    assert result.data_date == ""  # 湊不滿 5 日 = 數據源異常
+
+
+async def test_execute_anomaly_when_all_deep_checks_mismatch(monkeypatch):
+    universe = {"2330": ("台積電", "半導體業")}
+    _patch_sources(
+        monkeypatch,
+        universe=universe,
+        twse_rows=lambda: [{"stock_id": "2330", "foreign_net": 1000.0, "trust_net": 1000.0}],
+        tpex_rows=lambda: [],
+    )
+    monkeypatch.setattr(
+        night_screener.finmind,
+        "fetch_month_revenue",
+        AsyncMock(return_value=_rev([(2025, 6, 100.0), (2026, 5, 100.0), (2026, 6, 130.0)])),
+    )
+    monkeypatch.setattr(
+        night_screener.finmind, "fetch_daily_price", AsyncMock(return_value=pd.DataFrame({"x": [1]}))
+    )
+    monkeypatch.setattr(
+        night_screener, "_technical_verdict", lambda price, d: ("mismatch", {})
+    )
+
+    result = await night_screener.execute()
+
+    assert result.data_date == ""  # 整批日期不一致 = 數據源異常，不得偽裝成零檔

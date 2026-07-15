@@ -1,6 +1,6 @@
 # StockMaster Bot 架構說明書
 
-最後更新：2026-07-10（涵蓋模組 A–G 與 Shioaji 行情整合、/推薦 自然語言選股）
+最後更新：2026-07-15（涵蓋模組 A–H）
 
 > 給接手開發者/AI：這份是全局地圖。動工前先讀這份 + 最新的
 > `docs/handoff/`，個別功能的設計決策見 `docs/superpowers/specs/`。
@@ -37,6 +37,8 @@ services/ (引擎層：數據抓取、量化計算、AI prompt)
 | F 籌碼排行 | `/rank_join` `/rank_ratio` `/rank_breakout` | rank.py | rank, gemini_ai | Top 10 排行 + 資金流向題材按鈕 |
 | — 即時報價 | `/quote` | quote.py | shioaji_client, market | 交易所級報價，yfinance 備援 |
 | G 自然語言選股 | `/推薦 條件:<白話> 檔數:<1-10>` | recommend.py | nl_screener, gemini_ai | 白話 → 因子 DSL → 篩選 → 決選 N 檔 |
+| H 夜間策略掃描 | `/夜掃*`；排程開盤日 21:00 | night_scan.py | night_screener, tpex, twse, finmind | 法人鎖碼·窒息量築底，上市+上櫃，頻道訂閱推播 |
+| — 功能總覽 | `/help` | help_info.py | — | 靜態指令清單，標注頻道綁定 |
 
 ## 3. 數據源分工（為什麼有四個源）
 
@@ -46,6 +48,7 @@ services/ (引擎層：數據抓取、量化計算、AI prompt)
 | **FinMind** (`services/finmind.py`) | 個股級深度數據：歷史日 K、財報 EPS、月營收、股利、新聞、股票池 (TaiwanStockInfo) | **免費版不能全市場快照**（不帶 data_id 回 400，Sponsor 專屬；TaiwanStockInfo 例外）；429/402 指數退避 |
 | **Shioaji** (`services/shioaji_client.py`) | 即時報價 snapshot（批量）、當日 1 分 K（重採樣 5 分） | 同步庫全部 `asyncio.to_thread`；登入單例；**`simulation=True` 固定預設**（金鑰有交易權限，此為安全帶）；**全 codebase 零下單路徑** |
 | **yfinance** (`services/market.py` 備援層) | Shioaji 故障/未設金鑰時的行情 fallback；日 K 歷史 | 有延遲、偶發抓不到 |
+| **TPEx** (`services/tpex.py`) | 上櫃三大法人買賣超日報（模組 H） | www 接口帶西元日期可查歷史日；fields 名稱重複、解析用固定索引（row[10]=外資合計、row[13]=投信）；非交易日 stat=ok 但 data 空 |
 
 `services/market.py` 是行情雙源 facade：**Shioaji 優先 → yfinance 備援**，
 對外函式簽名固定（`fetch_latest_prices` 批量 / `fetch_latest_price` /
@@ -97,6 +100,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 | 股票池 universe | twse.py | 當日 |
 | 個股名稱 | finmind.py `_name_cache` | 進程生命週期 |
 | Shioaji 登入 | shioaji_client.py `_api` 單例 | 呼叫失敗 `_reset()` → 下次自動重登 |
+| 夜掃結果 | night_scan.py `NightScanCog._cache` | `DailyCache` 同 15:30 線；數據源異常（data_date 空）不快取 |
 
 ## 7. 錯誤處理慣例
 
@@ -109,8 +113,9 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 ## 8. 資料庫與排程
 
 - SQLAlchemy async；`DATABASE_URL` 未設時 fallback SQLite（本地開發零設定）。
-- 表：`users_config`、`tracked_tickers`（日報追蹤）、`alert_rules`（監控規則，UUID 主鍵）。
-- APScheduler（`config.TAIPEI_TZ`）：盤中掃描 cron、13:35 觸發標記重設、15:30 日報；
+- 表：`users_config`、`tracked_tickers`（日報追蹤）、`alert_rules`（監控規則，UUID 主鍵）、
+  `night_scan_subs`（夜掃頻道訂閱）。
+- APScheduler（`config.TAIPEI_TZ`）：盤中掃描 cron、13:35 觸發標記重設、15:30 日報、21:00 夜掃；
   `on_ready` 有排程器自我修復檢查。
 
 ## 9. 安全鐵則
@@ -123,7 +128,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 
 ## 10. 測試與開發環境
 
-- pytest（asyncio auto 模式，見 pytest.ini），目前 **80 個測試**；
+- pytest（asyncio auto 模式，見 pytest.ini），目前 **113 個測試**；
   執行：`.venv\Scripts\python.exe -m pytest -q`。
 - **一律用 `.venv\Scripts\python.exe`**：PATH 上裸的 `python`（D:\Python36，
   實為 3.13.2）沒裝依賴。

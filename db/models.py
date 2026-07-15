@@ -82,3 +82,15 @@ class AlertRule(Base):
     target_value: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
     ma_period: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_triggered: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class NightScanSub(Base):
+    """夜間策略掃描 (模組 H) 的推播頻道訂閱：channel 級、冪等。"""
+
+    __tablename__ = "night_scan_subs"
+
+    channel_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    guild_id: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

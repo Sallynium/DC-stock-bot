@@ -4,6 +4,7 @@
   週一至週五 09:00–13:30 每 5 分鐘  → 模組 A 微循環快照掃描
   週一至週五 13:35                  → 觸發標記統一重設
   週一至週五 15:30                  → 模組 B 盤後籌碼日報
+  週一至週五 21:00                  → 模組 H 夜間策略掃描
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("stockmaster")
 
-COGS = ["cogs.alerts", "cogs.daily_report", "cogs.ai_analysis", "cogs.screener", "cogs.rank", "cogs.quote", "cogs.recommend"]
+COGS = ["cogs.alerts", "cogs.daily_report", "cogs.ai_analysis", "cogs.screener", "cogs.rank", "cogs.quote", "cogs.recommend", "cogs.night_scan", "cogs.help_info"]
 
 
 class StockMasterBot(commands.Bot):
@@ -111,13 +112,30 @@ class StockMasterBot(commands.Bot):
         else:
             logger.error("DailyReportCog 未載入，盤後日報排程未註冊")
 
+        night_cog = self.get_cog("NightScanCog")
+        if night_cog is not None:
+            # 模組 H：開盤日 21:00 夜間策略掃描 (休市判定在 cog 內，以法人日報基準日為準)
+            self.scheduler.add_job(
+                night_cog.run_night_scan,
+                trigger="cron",
+                day_of_week="mon-fri",
+                hour=21,
+                minute=0,
+                id="night_scan",
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        else:
+            logger.error("NightScanCog 未載入，夜間掃描排程未註冊")
+
     async def on_ready(self) -> None:
         logger.info("已登入 Discord: %s (ID: %s)", self.user, self.user.id)
         # 斷線重連後的自我修復：確認排程器仍在運行、任務未遺失
         if not self.scheduler.running:
             logger.warning("偵測到排程器停擺，執行自我修復重啟")
             self.scheduler.start()
-        for job_id in ("market_scan", "reset_triggers", "daily_report"):
+        for job_id in ("market_scan", "reset_triggers", "daily_report", "night_scan"):
             if self.scheduler.get_job(job_id) is None:
                 logger.warning("排程任務 %s 遺失，重新註冊", job_id)
                 self._register_jobs()

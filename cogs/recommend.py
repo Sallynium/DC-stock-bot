@@ -100,6 +100,14 @@ class RecommendCog(commands.Cog):
             await interaction.followup.send(_no_match_message(str(exc), unsupported))
             return
 
+        if not query.filters and query.unsupported:
+            # 整句都翻不成可用因子：空 filters 掃全市場等於無條件掃描，
+            # 徒燒數據源與 Gemini Pro 決選額度，直接回覆「條件無法對應」
+            await interaction.followup.send(
+                _no_match_message("所有條件都沒有對應的公開數據", query.unsupported)
+            )
+            return
+
         outcome = await nl_screener.execute(query)
         if not outcome.data_date:
             # 數據源故障必須區分於「真的 0 檔通過」，不可包裝成篩選結果
@@ -117,6 +125,13 @@ class RecommendCog(commands.Cog):
 
         context = nl_screener.build_context(query, outcome)
         analysis = await gemini_ai.pick_top(context, min(檔數, len(outcome.candidates)))
+        if analysis.startswith("⚠️"):
+            # 慣例：⚠️ 開頭 = 可重試錯誤 (services/gemini_ai)，不得混進結果 Embed
+            await interaction.followup.send(
+                f"{analysis}\n（量化篩選已完成，{outcome.passed} 檔通過；"
+                "重新執行相同條件即可再次決選。）"
+            )
+            return
         await interaction.followup.send(embed=build_result_embed(query, outcome, analysis))
 
 

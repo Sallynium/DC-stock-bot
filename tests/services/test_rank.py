@@ -380,3 +380,49 @@ def test_build_theme_context_includes_industry_and_facts():
     assert "2026-07-03" in context
     assert "【2330 台積電】產業別：半導體業；外資買超 2,500 張" in context
     assert "【2454 聯發科】產業別：半導體業；外資買超 1,200 張" in context
+
+
+async def test_rank_breakout_reports_anomaly_when_candidates_date_mismatch(monkeypatch):
+    # 台股 13:30 收盤後 FinMind 先有當日日K、TWSE 快照 15:30 才換版：
+    # 這段窗口所有候選都會日期不一致，必須回報數據源異常而非「零檔通過」
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    day_all = pd.DataFrame(
+        [
+            {"stock_id": "2330", "name": "台積電", "close": 1000.0, "change_pct": 5.0, "volume": 1_000_000, "date": "2026-07-09"},
+            {"stock_id": "2412", "name": "中華電", "close": 120.0, "change_pct": 4.0, "volume": 1_000_000, "date": "2026-07-09"},
+        ]
+    )
+    monkeypatch.setattr(rank.twse, "fetch_stock_day_all", AsyncMock(return_value=day_all))
+    stale_price = pd.DataFrame(
+        {
+            "date": [f"2026-06-{d:02d}" for d in range(20, 27)],  # 最新 06-26 ≠ 快照 07-09
+            "volume": [1_000_000.0] * 7,
+        }
+    )
+    monkeypatch.setattr(rank.finmind, "fetch_daily_price", AsyncMock(return_value=stale_price))
+
+    result = await rank._rank_breakout()
+
+    assert result.items == []
+    assert result.data_date == ""  # 空字串 = 異常，run_rank 不快取、cog 顯示數據源異常
+
+
+async def test_rank_breakout_keeps_date_when_zero_pass_is_genuine(monkeypatch):
+    # 日期一致但量比不足 → 真的零檔通過，data_date 必須保留
+    monkeypatch.setattr(rank.twse, "get_universe", AsyncMock(return_value=_universe()))
+    day_all = pd.DataFrame(
+        [{"stock_id": "2330", "name": "台積電", "close": 1000.0, "change_pct": 5.0, "volume": 1_000_000, "date": "2026-07-09"}]
+    )
+    monkeypatch.setattr(rank.twse, "fetch_stock_day_all", AsyncMock(return_value=day_all))
+    fresh_price = pd.DataFrame(
+        {
+            "date": ["2026-07-02", "2026-07-03", "2026-07-06", "2026-07-07", "2026-07-08", "2026-07-09"],
+            "volume": [1_000_000.0] * 6,  # 量比 = 1，不過 3 倍門檻
+        }
+    )
+    monkeypatch.setattr(rank.finmind, "fetch_daily_price", AsyncMock(return_value=fresh_price))
+
+    result = await rank._rank_breakout()
+
+    assert result.items == []
+    assert result.data_date == "2026-07-09"

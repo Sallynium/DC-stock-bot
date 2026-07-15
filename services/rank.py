@@ -207,8 +207,10 @@ async def _rank_breakout() -> RankResult:
     shortlist = df.sort_values("change_pct", ascending=False).head(MAX_DEEP_CHECK)
 
     sem = asyncio.Semaphore(CONCURRENCY)
+    date_mismatch = 0
 
     async def check(row: pd.Series) -> RankItem | None:
+        nonlocal date_mismatch
         ticker = str(row["stock_id"])
         async with sem:
             price = await finmind.fetch_daily_price(ticker, days=15)
@@ -218,6 +220,7 @@ async def _rank_breakout() -> RankResult:
         if str(price["date"].iloc[-1]) != data_date:
             # FinMind 資料落後 TWSE 一天時，「前 5 日」視窗會悄悄偏移，
             # 算出的均量基準就不是真正的今日對比，寧可跳過也不要給錯誤訊號。
+            date_mismatch += 1
             return None
         prior_5 = price["volume"].astype(float).iloc[-6:-1]
         avg5 = float(prior_5.mean())
@@ -246,4 +249,14 @@ async def _rank_breakout() -> RankResult:
         key=lambda i: i.score,
         reverse=True,
     )
+    # 過半候選因 FinMind/TWSE 日期不一致被跳過 (常見於 13:30 收盤後至
+    # 15:30 快照換版前的窗口)：屬數據源時間差而非「無標的通過」。
+    # spec 寫「整批」，用過半門檻是要涵蓋混合失敗 (少數檔另因歷史不足被跳過)。
+    shortlist_size = len(shortlist)
+    if not items and shortlist_size and date_mismatch >= (shortlist_size + 1) // 2:
+        logger.warning(
+            "rank_breakout %d/%d 檔候選因日期不一致跳過，回報數據源異常",
+            date_mismatch, shortlist_size,
+        )
+        return RankResult("breakout", "", [])
     return RankResult("breakout", data_date, items[:MAX_ITEMS])

@@ -187,3 +187,21 @@ async def test_get_universe_excludes_etf_and_warrants(monkeypatch):
 
     assert set(universe) == {"2330", "2412"}
     assert universe["2330"] == ("台積電", "半導體業")
+
+
+async def test_fetch_qfiis_requests_full_market_select_type(monkeypatch):
+    # 迴歸保護：MI_QFIIS 不帶 selectType 時證交所只回單一產業分類 (實測 8 檔水泥股)，
+    # 必須帶 ALLBUT0999 才是全市場快照
+    captured = {}
+
+    async def fake_get_json(url, params=None):
+        captured["url"] = url
+        captured["params"] = params or {}
+        return None
+
+    monkeypatch.setattr(twse, "_get_json", fake_get_json)
+
+    df = await twse.fetch_qfiis(date(2026, 7, 9))
+
+    assert df.empty
+    assert captured["params"]["selectType"] == "ALLBUT0999"

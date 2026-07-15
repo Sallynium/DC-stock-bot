@@ -8,6 +8,7 @@
   RSV  = (Close - MinLow_9) / (MaxHigh_9 - MinLow_9) × 100
   K    = 2/3 × K_yesterday + 1/3 × RSV
   D    = 2/3 × D_yesterday + 1/3 × K_current
+  MACD: DIF = EMA_12 - EMA_26；MACD = EMA_9(DIF)；OSC = DIF - MACD
 """
 from __future__ import annotations
 
@@ -100,3 +101,20 @@ def ma_alignment_label(closes: pd.Series) -> str:
     if ma5 < ma20 < ma60:
         return f"空頭排列 📉 (MA5 {ma5:.2f} < MA20 {ma20:.2f} < MA60 {ma60:.2f})"
     return f"均線糾結 (MA5 {ma5:.2f} / MA20 {ma20:.2f} / MA60 {ma60:.2f})"
+
+
+def macd_series(
+    closes: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9
+) -> pd.DataFrame:
+    """MACD 指標序列：DIF = EMA(fast) − EMA(slow)；MACD(訊號線) = DIF 的
+    EMA(signal)；OSC(柱狀體) = DIF − MACD。OSC < 0 即「綠柱」。
+
+    回傳含 dif / macd / osc 三欄的 DataFrame，索引與 closes 對齊。
+    """
+    if closes.empty:
+        return pd.DataFrame(columns=["dif", "macd", "osc"])
+    ema_fast = closes.ewm(span=fast, adjust=False).mean()
+    ema_slow = closes.ewm(span=slow, adjust=False).mean()
+    dif = ema_fast - ema_slow
+    macd = dif.ewm(span=signal, adjust=False).mean()
+    return pd.DataFrame({"dif": dif, "macd": macd, "osc": dif - macd})

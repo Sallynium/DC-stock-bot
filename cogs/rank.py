@@ -93,6 +93,10 @@ class RankThemeView(discord.ui.View):
             analysis = await gemini_ai.analyze_theme(self.context)
             if not analysis.startswith("⚠️"):
                 self._analysis = analysis
+        if analysis.startswith("⚠️"):
+            # 慣例：⚠️ 開頭 = 可重試錯誤 (services/gemini_ai)，不得混進結果 Embed
+            await interaction.followup.send(f"{analysis}\n（可重新點擊按鈕再試一次。）")
+            return
         embed = discord.Embed(
             title=f"🤖 資金流向解析｜{self.rank_label}",
             description=analysis[:4000],

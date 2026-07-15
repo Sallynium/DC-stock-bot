@@ -100,6 +100,14 @@ class ScreenerCog(commands.Cog):
         context = screener.build_filter_context(result, label, rule)
         analysis = await gemini_ai.pick_three(context)
 
+        if analysis.startswith("⚠️"):
+            # 慣例：⚠️ 開頭 = 可重試錯誤 (services/gemini_ai)，不得混進結果 Embed
+            await interaction.followup.send(
+                f"{analysis}\n（量化篩選已完成，{len(result.candidates)} 檔進入決選；"
+                "重新執行 /filter 即可再次決選。）"
+            )
+            return
+
         embed = discord.Embed(
             title="🤖 StockMaster AI 智選三強日報",
             description=analysis[:4000],

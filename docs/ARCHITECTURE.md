@@ -66,6 +66,11 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 | `pick_top(ctx, n)` / `pick_three(ctx)` | flash (`GEMINI_FILTER_MODEL`，預設 flash；pro 免費配額為 0，需開通 Billing 才可指回) | 模組 E/G 基金經理人決選（多檔橫向比較，推理重） |
 | `translate_screen_query(text)` | flash | 模組 G 白話 → DSL（structured output，temperature 0） |
 
+**模型名稱用滾動別名，不釘死版本號**：`GEMINI_MODEL`/`GEMINI_FILTER_MODEL`
+預設 `gemini-flash-latest`（2026-07-16 實測：`gemini-2.5-flash`／
+`-flash-lite` 皆已對新金鑰回 404「不再提供」，`gemini-2.5-pro` 免費配額
+回 429；用 `-latest` 別名讓 Google 換代時自動跟著換，不用再犯一次）。
+
 防幻覺三道防線：① Context 只給結構化真實數據；② prompt 明令「嚴禁清單外股票/虛構數據」；
 ③ 模組 G 的 `response_schema` 因子名 enum 鎖死白名單，翻不出的條件只能進 `unsupported`。
 失敗訊息一律 `⚠️` 開頭 → 呼叫端以此判斷「不快取、可重試」。

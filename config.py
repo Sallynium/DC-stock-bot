@@ -39,9 +39,11 @@ DATABASE_URL: str = os.getenv(
     "DATABASE_URL", "sqlite+aiosqlite:///stockbot.db"
 )
 
-# Gemini 模型 (決選預設沿用 flash：pro 在免費方案配額為 0，需另外開通 Cloud Billing 才能使用)
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-GEMINI_FILTER_MODEL: str = os.getenv("GEMINI_FILTER_MODEL", "gemini-2.5-flash")
+# Gemini 模型：用 Google 維護的滾動別名而非釘死版本號，避免版本下架時整支程式炸掉
+# (2026-07-16 實測：gemini-2.5-flash/-flash-lite 皆已對新金鑰回 404「不再提供」；
+#  gemini-2.5-pro 免費方案配額為 0，回 429；gemini-flash-latest 兩者皆正常且支援 structured output)
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+GEMINI_FILTER_MODEL: str = os.getenv("GEMINI_FILTER_MODEL", "gemini-flash-latest")
 
 # 全局時區 (金融交易時間強依賴)
 TZ_NAME: str = os.getenv("TZ", "Asia/Taipei")

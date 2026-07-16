@@ -199,10 +199,11 @@ async def analyze(kind: str, context: str) -> str:
 async def pick_top(context: str, count: int) -> str:
     """基金經理人決選：從量化篩選候選清單中精選 count 檔 (模組 E / G)。
 
-    使用 GEMINI_FILTER_MODEL (預設 gemini-2.5-flash)：多檔橫向比較的推理
-    負載較重，原設計想用 Pro 級模型，但免費方案的 gemini-2.5-pro 配額為 0
-    (需開通 Cloud Billing)，故先預設 flash；已開通計費可用 GEMINI_FILTER_MODEL
-    環境變數指回 gemini-2.5-pro。
+    使用 GEMINI_FILTER_MODEL (預設 gemini-flash-latest，滾動別名避免釘死版本
+    被下架)：多檔橫向比較的推理負載較重，原設計想用 Pro 級模型，但免費方案的
+    gemini-2.5-pro 配額為 0 (需開通 Cloud Billing)，故先預設 flash 別名；
+    已開通計費可用 GEMINI_FILTER_MODEL 環境變數指回 gemini-2.5-pro 或
+    gemini-pro-latest。
     """
     return await _generate(
         config.GEMINI_FILTER_MODEL,

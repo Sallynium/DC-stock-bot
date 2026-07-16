@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pandas as pd
 
@@ -47,8 +47,16 @@ def _normalize(ticker: str) -> str:
 
 
 def _snapshot_from(raw, ticker: str) -> Snapshot:
-    """shioaji snapshot 原始物件 → Snapshot (ts 為 ns epoch)。"""
+    """shioaji snapshot 原始物件 → Snapshot (ts 為 ns epoch)。
+
+    實測 (2026-07-16)：Shioaji 回傳的 ts 奈秒數，數字本身就是台灣當地時間的
+    年月日時分秒，不是真正的 UTC epoch——若用 `fromtimestamp(..., tz=Taipei)`
+    會被當成 UTC 再轉一次時區，多加 8 小時 (Discord 上顯示「今天 晚上」
+    而非實際的上午時段)。正確做法：先以 UTC 解出原始數字組成，
+    再直接標記時區為 Asia/Taipei，不做二次位移。
+    """
     ts_ns = int(getattr(raw, "ts", 0) or 0)
+    ts_naive_components = datetime.fromtimestamp(ts_ns / 1_000_000_000, tz=timezone.utc)
     return Snapshot(
         ticker=ticker,
         close=float(getattr(raw, "close", 0.0) or 0.0),
@@ -58,7 +66,7 @@ def _snapshot_from(raw, ticker: str) -> Snapshot:
         low=float(getattr(raw, "low", 0.0) or 0.0),
         buy_price=float(raw.buy_price) if getattr(raw, "buy_price", None) else None,
         sell_price=float(raw.sell_price) if getattr(raw, "sell_price", None) else None,
-        ts=datetime.fromtimestamp(ts_ns / 1_000_000_000, tz=config.TAIPEI_TZ),
+        ts=ts_naive_components.replace(tzinfo=config.TAIPEI_TZ),
     )
 
 

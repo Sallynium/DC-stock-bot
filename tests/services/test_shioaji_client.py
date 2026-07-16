@@ -43,7 +43,9 @@ def test_snapshot_from_raw_maps_fields():
         low=985.0,
         buy_price=999.0,
         sell_price=1000.0,
-        ts=1_751_868_000_000_000_000,  # ns epoch
+        # Shioaji 的 ts 奈秒數實測已是台灣當地時間的數字 (非真 UTC epoch)：
+        # 2026-07-16 11:31:00 這組數字本身，用 UTC 解出來剛好就是這組數字。
+        ts=1_784_201_460_000_000_000,
     )
     snap = shioaji_client._snapshot_from(raw, "2330")
     assert snap.ticker == "2330"
@@ -52,6 +54,9 @@ def test_snapshot_from_raw_maps_fields():
     assert snap.volume == 25000
     assert snap.buy_price == 999.0
     assert snap.ts.tzinfo is not None  # 已轉為 Asia/Taipei aware datetime
+    # 不得再疊加一次 +8 小時 (2026-07-16 台灣本地實測踩過這個雷：顯示會多 8 小時)
+    assert (snap.ts.year, snap.ts.month, snap.ts.day) == (2026, 7, 16)
+    assert (snap.ts.hour, snap.ts.minute) == (11, 31)
 
 
 def test_resample_5m_aggregates_ohlcv():

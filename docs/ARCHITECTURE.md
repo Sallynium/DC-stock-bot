@@ -63,7 +63,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 |---|---|---|
 | `analyze(kind, ctx)` | flash | 模組 C 三角色單股分析（含空值安全閥防幻覺） |
 | `analyze_theme(ctx)` | flash | 模組 F 排行榜題材歸納 |
-| `pick_top(ctx, n)` / `pick_three(ctx)` | pro (`GEMINI_FILTER_MODEL`) | 模組 E/G 基金經理人決選（多檔橫向比較，推理重） |
+| `pick_top(ctx, n)` / `pick_three(ctx)` | flash (`GEMINI_FILTER_MODEL`，預設 flash；pro 免費配額為 0，需開通 Billing 才可指回) | 模組 E/G 基金經理人決選（多檔橫向比較，推理重） |
 | `translate_screen_query(text)` | flash | 模組 G 白話 → DSL（structured output，temperature 0） |
 
 防幻覺三道防線：① Context 只給結構化真實數據；② prompt 明令「嚴禁清單外股票/虛構數據」；

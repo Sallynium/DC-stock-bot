@@ -39,9 +39,9 @@ DATABASE_URL: str = os.getenv(
     "DATABASE_URL", "sqlite+aiosqlite:///stockbot.db"
 )
 
-# Gemini 模型 (單股分析用 flash；智能選股多檔決選推理較重，預設用 pro)
+# Gemini 模型 (決選預設沿用 flash：pro 在免費方案配額為 0，需另外開通 Cloud Billing 才能使用)
 GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-GEMINI_FILTER_MODEL: str = os.getenv("GEMINI_FILTER_MODEL", "gemini-2.5-pro")
+GEMINI_FILTER_MODEL: str = os.getenv("GEMINI_FILTER_MODEL", "gemini-2.5-flash")
 
 # 全局時區 (金融交易時間強依賴)
 TZ_NAME: str = os.getenv("TZ", "Asia/Taipei")

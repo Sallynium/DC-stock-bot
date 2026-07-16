@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, time
 
 import config
 from services.dailycache import DailyCache
@@ -49,3 +49,19 @@ def test_entry_expires_next_day():
 def test_missing_key_returns_none():
     cache = DailyCache(now_fn=_clock([_t(9, 0)]))
     assert cache.get("missing") is None
+
+
+def test_custom_boundary_only_invalidates_across_midnight():
+    # boundary=time(0,0) 時，time(0,0) 是全域最小值，
+    # "created.time() < boundary" 恆為 False，等同只剩跨日檢查生效
+    cache = DailyCache(now_fn=_clock([_t(6, 30), _t(23, 59)]), boundary=time(0, 0))
+    cache.set("k", "v")
+    assert cache.get("k") == "v"  # 同日內任何時間都不因跨越 15:30 而失效
+
+
+def test_custom_boundary_still_expires_next_day():
+    cache = DailyCache(
+        now_fn=_clock([_t(23, 0, day=6), _t(0, 1, day=7)]), boundary=time(0, 0)
+    )
+    cache.set("k", "v")
+    assert cache.get("k") is None

@@ -25,10 +25,17 @@ PUBLICATION_TIME = time(15, 30)
 
 
 class DailyCache(Generic[T]):
-    def __init__(self, now_fn: Callable[[], datetime] | None = None) -> None:
+    def __init__(
+        self,
+        now_fn: Callable[[], datetime] | None = None,
+        boundary: time = PUBLICATION_TIME,
+    ) -> None:
         # now_fn 供測試注入假時鐘；正式路徑固定用台北時間
+        # boundary 預設沿用證交所 15:30 發布線；傳入 time(0,0) 等同
+        # 「只在跨日時失效」(適合非盤後發布類的一次性每日產出，如晨間簡報)
         self._store: dict[str, tuple[datetime, T]] = {}
         self._now = now_fn or (lambda: datetime.now(config.TAIPEI_TZ))
+        self._boundary = boundary
 
     def get(self, key: str) -> T | None:
         entry = self._store.get(key)
@@ -38,8 +45,8 @@ class DailyCache(Generic[T]):
         now = self._now()
         if created.date() != now.date():
             return None
-        if created.time() < PUBLICATION_TIME <= now.time():
-            # 跨越 15:30 發布線：盤前建立的快取已是舊交易日數據，強制重抓
+        if created.time() < self._boundary <= now.time():
+            # 跨越發布線：盤前建立的快取已是舊交易日數據，強制重抓
             return None
         return value
 

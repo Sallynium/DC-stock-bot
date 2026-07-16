@@ -164,6 +164,34 @@ async def snapshots(tickers: list[str]) -> dict[str, Snapshot]:
         return {}
 
 
+async def fetch_futures_snapshot(code: str = "TXFR1") -> Snapshot | None:
+    """期貨即時報價 (預設台指期近月連續合約 TXFR1，模組 I 晨間簡報用)。
+
+    僅供讀取報價，不需要期貨交易帳戶 (futopt_account)；
+    實測 (2026-07-16) 純查報價在沒有期貨戶的帳號上依然可用。
+    """
+    api = await _get_api()
+    if api is None:
+        return None
+
+    def _fetch() -> Snapshot | None:
+        contract = api.Contracts.Futures.TXF[code]
+        if contract is None:
+            logger.warning("Shioaji 查無期貨 contract: %s", code)
+            return None
+        raws = api.snapshots([contract])
+        if not raws:
+            return None
+        return _snapshot_from(raws[0], code)
+
+    try:
+        return await asyncio.to_thread(_fetch)
+    except Exception:
+        logger.exception("Shioaji 期貨 snapshot 失敗 (%s)，重置連線", code)
+        _reset()
+        return None
+
+
 async def kbars_5m(ticker: str) -> pd.DataFrame:
     """當日 1 分 K → 5 分 K (欄位 open/high/low/close/volume)。失敗回空表。"""
     api = await _get_api()

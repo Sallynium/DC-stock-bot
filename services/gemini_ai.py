@@ -258,3 +258,28 @@ async def analyze_theme(context: str) -> str:
         log_label="Gemini 資金流向解析",
         fail_message="⚠️ AI 主題分析引擎暫時無法回應，請稍後再試。",
     )
+
+
+MORNING_BRIEF_SYSTEM_PROMPT = (
+    "你是一位總體經濟與台股開盤策略分析師。使用者會提供美股三大指數收盤、"
+    "台積電 ADR 表現、台股夜盤（加權指期）收盤數據，以及相關財經新聞摘要。"
+    "請用 2-3 句話，摘要這些數據對「今日台股開盤」可能的影響方向與程度，"
+    "語氣中性、避免武斷預測漲跌，只做數據面的合理推論。"
+    "若某項數據標記為「暫無法取得」，不得虛構該項數值，僅依現有數據推論。"
+    "全文控制在 200 字以內。"
+)
+
+
+async def morning_brief(context: str) -> str:
+    """晨間簡報摘要：綜合美股/夜盤/新聞數據，摘要對今日台股開盤的影響 (模組 I)。
+
+    輸入為已組裝的結構化文字區塊 (美股指數/ADR/期貨/新聞)，屬歸納式摘要，
+    flash 級模型即可勝任 (對照 analyze_theme 的理由)。
+    """
+    return await _generate(
+        config.GEMINI_MODEL,
+        MORNING_BRIEF_SYSTEM_PROMPT,
+        context,
+        log_label="Gemini 晨間簡報摘要",
+        fail_message="⚠️ AI 晨間摘要引擎暫時無法回應，請稍後再試。",
+    )

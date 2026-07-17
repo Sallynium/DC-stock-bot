@@ -14,6 +14,7 @@ COMMAND_PREFIX: str = os.getenv("COMMAND_PREFIX", "/")
 FINMIND_API_KEY: str = os.getenv("FINMIND_API_KEY", "")
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
 FUGLE_API_KEY: str = os.getenv("FUGLE_API_KEY", "")  # 選填備用行情接口
+NEWSCATCHER_API_KEY: str = os.getenv("NEWSCATCHER_API_KEY", "")  # 選填；晨間簡報新聞來源
 
 
 def env_bool(name: str, default: bool) -> bool:

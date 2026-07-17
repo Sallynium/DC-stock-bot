@@ -1,6 +1,6 @@
 # StockMaster Bot 架構說明書
 
-最後更新：2026-07-16（涵蓋模組 A–I）
+最後更新：2026-07-17（涵蓋模組 A–I + 生產環境事故修復）
 
 > 給接手開發者/AI：這份是全局地圖。動工前先讀這份 + 最新的
 > `docs/handoff/`，個別功能的設計決策見 `docs/superpowers/specs/`。
@@ -47,12 +47,11 @@ services/ (引擎層：數據抓取、量化計算、AI prompt)
 |---|---|---|
 | **TWSE** (`services/twse.py`) | 全市場單日快照：收盤行情 (STOCK_DAY_ALL)、估值 (BWIBBU_ALL)、法人日報 (T86)、外資持股 (MI_QFIIS) | 僅上市；OpenAPI 只有最新日、rwd 接口可帶歷史日期；**Python 3.13 需清 `VERIFY_X509_STRICT` 旗標**（憑證缺 SKI，twse.py 已處理勿動） |
 | **FinMind** (`services/finmind.py`) | 個股級深度數據：歷史日 K、財報 EPS、月營收、股利、新聞、股票池 (TaiwanStockInfo) | **免費版不能全市場快照**（不帶 data_id 回 400，Sponsor 專屬；TaiwanStockInfo 例外）；429/402 指數退避 |
-| **Shioaji** (`services/shioaji_client.py`) | 即時報價 snapshot（批量）、當日 1 分 K（重採樣 5 分） | 同步庫全部 `asyncio.to_thread`；登入單例；**`simulation=True` 固定預設**（金鑰有交易權限，此為安全帶）；**全 codebase 零下單路徑** |
+| **Shioaji** (`services/shioaji_client.py`) | 即時報價 snapshot（批量）、當日 1 分 K（重採樣 5 分）、期貨 snapshot（`fetch_futures_snapshot`，不需期貨戶） | 同步庫全部 `asyncio.to_thread`；登入單例；**`simulation=True` 固定預設**（金鑰有交易權限，此為安全帶）；**全 codebase 零下單路徑**；**套件版本鎖死 `shioaji==1.5.6`**（`>=1.2` 曾讓本機與 Zeabur 解析到不同版本，`login()` 參數不相容，見第 11 節）；`snapshot.ts` 奈秒數已是台灣當地時間，勿再套 `tz=Taipei` 二次轉換（`_snapshot_from` 已處理，同見第 11 節） |
 | **yfinance** (`services/market.py` 備援層) | Shioaji 故障/未設金鑰時的行情 fallback；日 K 歷史 | 有延遲、偶發抓不到 |
 | **TPEx** (`services/tpex.py`) | 上櫃三大法人買賣超日報（模組 H） | www 接口帶西元日期可查歷史日；fields 名稱重複、解析用固定索引（row[10]=外資合計、row[13]=投信）；非交易日 stat=ok 但 data 空 |
 | **yfinance 美股** (`services/us_market.py`) | 美股三大指數＋台積電 ADR 收盤快照（模組 I） | 同步庫走 `asyncio.to_thread`；單一標的失敗只跳過該檔 |
-| **NewsCatcher** (`services/newscatcher.py`) | CatchAll 財經新聞搜尋（模組 I） | 任務制 API（submit→poll→pull），實測 ~2 分鐘、文件最壞 15 分鐘；帳號同時只能跑 1 個 job（模組級 asyncio.Lock 序列化）；輪詢逾時上限 720s；未設金鑰回空值降級 |
-| **Shioaji 期貨** (`shioaji_client.fetch_futures_snapshot`) | 台指期夜盤報價 TXFR1（模組 I） | 純讀報價不需期貨交易帳戶；ts 奈秒數已是台灣當地時間（勿二次轉時區，`_snapshot_from` 已統一處理） |
+| **NewsCatcher** (`services/newscatcher.py`) | CatchAll 財經新聞搜尋（模組 I） | 任務制 API（submit→poll→pull），實測 ~2 分鐘、文件最壞 15 分鐘；帳號同時只能跑 1 個 job（模組級 asyncio.Lock 序列化）；輪詢逾時上限 720s；未設金鑰回空值降級；**前面掛 Cloudflare，`User-Agent` 必須是瀏覽器樣式**，用 codebase 慣用的誠實 bot UA 會被擋 403（見第 11 節） |
 
 `services/market.py` 是行情雙源 facade：**Shioaji 優先 → yfinance 備援**，
 對外函式簽名固定（`fetch_latest_prices` 批量 / `fetch_latest_price` /
@@ -146,8 +145,46 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 - PowerShell 5.1 沒有 `&&`。
 - 測試慣例：monkeypatch + AsyncMock；模組級快取/單例用 autouse fixture 重置。
 - 部署：Zeabur（Dockerfile 自動偵測），環境變數見 `.env.example`。
+- Windows 本機開發：防毒軟體/應用程式控制原則有時會擋原生套件**首次**
+  import（numpy、shioaji 都踩過，錯誤訊息像 `DLL load failed` 或「應用
+  程式控制原則已封鎖此檔案」）。多半是掃描延遲，重跑一次通常就正常；
+  真的一直失敗才需要排查套件安裝本身。
 
-## 11. 文件地圖
+## 11. 生產環境踩過的坑（依時間序，供未來排查對照）
+
+同一種錯誤徵狀日後很可能再出現在不同功能上，先查這裡再重新從頭排查。
+
+- **2026-07-16｜Gemini 模型下架**：`gemini-2.5-flash`/`-flash-lite` 對新
+  申請的 API 金鑰回 404「不再提供」，`gemini-2.5-pro` 免費配額則是 429。
+  改用 Google 維護的滾動別名 `gemini-flash-latest`（見第 4 節）。
+  **教訓：模型名稱一律用滾動別名，不要釘死版本號**，否則版本下架時
+  整支功能會無預警全滅。
+- **2026-07-16｜Shioaji 時間戳多轉一次時區**：`snapshot.ts` 奈秒數本身
+  就已經是台灣當地時間的數字，用 `datetime.fromtimestamp(ts, tz=Taipei)`
+  會被當成真正的 UTC epoch 又轉一次，多加 8 小時（Discord 上顯示「今天
+  晚上」而非實際的「上午」）。已在 `_snapshot_from` 修正：先以 UTC 解出
+  原始數字組成、再直接標記時區，不做二次位移。**教訓：外部 API 回傳的
+  時間戳型別是 epoch 不代表語意就是 UTC，要拿真實時鐘核對，不能只看
+  型別假設**。
+- **2026-07-17｜Shioaji 套件版本漂移**：`requirements.txt` 原本寫
+  `shioaji>=1.2`（無上限），本機與 Zeabur 各自 `pip install` 的時間點
+  不同，解析到不同版本；Zeabur 上的版本較舊、`Shioaji.login()` 不支援
+  `contracts_timeout` 參數，整批報價因 `TypeError` 全面 fallback
+  yfinance（Shioaji 完全沒真正連線成功，錯誤只安靜寫進 log）。已改鎖死
+  `shioaji==1.5.6`（本機實測過的確切版本）。**教訓：行為會隨版本浮動、
+  且沒有型別檢查、只在執行期才會炸的第三方套件，一律鎖確切版本號，
+  不要用 `>=`**。
+- **2026-07-17｜NewsCatcher 403（Cloudflare 擋 bot UA）**：
+  `services/newscatcher.py` 原本沿用 codebase 一貫「誠實表明是機器人」
+  的 User-Agent（比照 `twse.py` 的 `StockMasterBot/1.0 (...)` 慣例），
+  但 NewsCatcher CatchAll 前面掛 Cloudflare，會把這類 UA 直接擋掉回
+  403；本機互動測試當下原本用瀏覽器樣式 UA 才測通過，但寫進正式程式碼
+  時手滑套用了慣用的誠實 UA，兩者不一致。已改回瀏覽器樣式 UA 並在
+  `_headers()` 加註解說明。**教訓：不是同一個 codebase 內所有外部 API
+  都吃同一套 UA 慣例；本機驗證過、確認能用的請求設定要原封不動搬進
+  正式程式碼，不要憑印象重寫**。
+
+## 12. 文件地圖
 
 ```
 docs/

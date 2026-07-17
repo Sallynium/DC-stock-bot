@@ -94,3 +94,15 @@ class NightScanSub(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class MorningBriefSub(Base):
+    """晨間美股/夜盤簡報 (模組 I) 的推播頻道訂閱：channel 級、冪等。"""
+
+    __tablename__ = "morning_brief_subs"
+
+    channel_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    guild_id: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

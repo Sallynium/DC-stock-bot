@@ -1,6 +1,6 @@
 # StockMaster Bot 架構說明書
 
-最後更新：2026-07-15（涵蓋模組 A–H）
+最後更新：2026-07-16（涵蓋模組 A–I）
 
 > 給接手開發者/AI：這份是全局地圖。動工前先讀這份 + 最新的
 > `docs/handoff/`，個別功能的設計決策見 `docs/superpowers/specs/`。
@@ -38,6 +38,7 @@ services/ (引擎層：數據抓取、量化計算、AI prompt)
 | — 即時報價 | `/quote` | quote.py | shioaji_client, market | 交易所級報價，yfinance 備援 |
 | G 自然語言選股 | `/推薦 條件:<白話> 檔數:<1-10>` | recommend.py | nl_screener, gemini_ai | 白話 → 因子 DSL → 篩選 → 決選 N 檔 |
 | H 夜間策略掃描 | `/夜掃*`；排程開盤日 21:00 | night_scan.py | night_screener, tpex, twse, finmind | 法人鎖碼·窒息量築底，上市+上櫃，頻道訂閱推播 |
+| I 晨間簡報 | `/晨報*`；排程開盤日 06:30 | morning_brief.py | morning_brief, us_market, shioaji_client, newscatcher, gemini_ai | 美股收盤+台指期夜盤+ADR+財經新聞+AI開盤展望，四區塊獨立降級 |
 | — 功能總覽 | `/help` | help_info.py | — | 靜態指令清單，標注頻道綁定 |
 
 ## 3. 數據源分工（為什麼有四個源）
@@ -49,6 +50,9 @@ services/ (引擎層：數據抓取、量化計算、AI prompt)
 | **Shioaji** (`services/shioaji_client.py`) | 即時報價 snapshot（批量）、當日 1 分 K（重採樣 5 分） | 同步庫全部 `asyncio.to_thread`；登入單例；**`simulation=True` 固定預設**（金鑰有交易權限，此為安全帶）；**全 codebase 零下單路徑** |
 | **yfinance** (`services/market.py` 備援層) | Shioaji 故障/未設金鑰時的行情 fallback；日 K 歷史 | 有延遲、偶發抓不到 |
 | **TPEx** (`services/tpex.py`) | 上櫃三大法人買賣超日報（模組 H） | www 接口帶西元日期可查歷史日；fields 名稱重複、解析用固定索引（row[10]=外資合計、row[13]=投信）；非交易日 stat=ok 但 data 空 |
+| **yfinance 美股** (`services/us_market.py`) | 美股三大指數＋台積電 ADR 收盤快照（模組 I） | 同步庫走 `asyncio.to_thread`；單一標的失敗只跳過該檔 |
+| **NewsCatcher** (`services/newscatcher.py`) | CatchAll 財經新聞搜尋（模組 I） | 任務制 API（submit→poll→pull），實測 ~2 分鐘、文件最壞 15 分鐘；帳號同時只能跑 1 個 job（模組級 asyncio.Lock 序列化）；輪詢逾時上限 720s；未設金鑰回空值降級 |
+| **Shioaji 期貨** (`shioaji_client.fetch_futures_snapshot`) | 台指期夜盤報價 TXFR1（模組 I） | 純讀報價不需期貨交易帳戶；ts 奈秒數已是台灣當地時間（勿二次轉時區，`_snapshot_from` 已統一處理） |
 
 `services/market.py` 是行情雙源 facade：**Shioaji 優先 → yfinance 備援**，
 對外函式簽名固定（`fetch_latest_prices` 批量 / `fetch_latest_price` /
@@ -106,6 +110,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 | 個股名稱 | finmind.py `_name_cache` | 進程生命週期 |
 | Shioaji 登入 | shioaji_client.py `_api` 單例 | 呼叫失敗 `_reset()` → 下次自動重登 |
 | 夜掃結果 | night_scan.py `NightScanCog._cache` | `DailyCache` 同 15:30 線；數據源異常（data_date 空）不快取 |
+| 晨報結果 | morning_brief.py `MorningBriefCog._cache` | `DailyCache(boundary=time(0,0))` 只在跨日失效；**不論部分區塊降級皆快取**（NewsCatcher 帳號 1 job 限制，避免同日重複觸發） |
 
 ## 7. 錯誤處理慣例
 
@@ -119,9 +124,9 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 
 - SQLAlchemy async；`DATABASE_URL` 未設時 fallback SQLite（本地開發零設定）。
 - 表：`users_config`、`tracked_tickers`（日報追蹤）、`alert_rules`（監控規則，UUID 主鍵）、
-  `night_scan_subs`（夜掃頻道訂閱）。
-- APScheduler（`config.TAIPEI_TZ`）：盤中掃描 cron、13:35 觸發標記重設、15:30 日報、21:00 夜掃；
-  `on_ready` 有排程器自我修復檢查。
+  `night_scan_subs`（夜掃頻道訂閱）、`morning_brief_subs`（晨報頻道訂閱）。
+- APScheduler（`config.TAIPEI_TZ`）：盤中掃描 cron、13:35 觸發標記重設、15:30 日報、21:00 夜掃、
+  06:30 晨報；`on_ready` 有排程器自我修復檢查。
 
 ## 9. 安全鐵則
 
@@ -133,7 +138,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 
 ## 10. 測試與開發環境
 
-- pytest（asyncio auto 模式，見 pytest.ini），目前 **113 個測試**；
+- pytest（asyncio auto 模式，見 pytest.ini），目前 **142 個測試**；
   執行：`.venv\Scripts\python.exe -m pytest -q`。
 - **一律用 `.venv\Scripts\python.exe`**：PATH 上裸的 `python`（D:\Python36，
   實為 3.13.2）沒裝依賴。

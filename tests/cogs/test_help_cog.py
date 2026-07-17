@@ -8,7 +8,7 @@ def test_help_command_registered():
 def test_help_embed_covers_every_module_section():
     embed = help_info.build_help_embed()
     names = [f.name for f in embed.fields]
-    for keyword in ("報價", "盤中監控", "盤後日報", "AI 股評", "選股", "籌碼排行", "夜間策略掃描"):
+    for keyword in ("報價", "盤中監控", "盤後日報", "AI 股評", "選股", "籌碼排行", "夜間策略掃描", "晨間美股/夜盤簡報"):
         assert any(keyword in n for n in names), f"缺 {keyword} 區塊"
 
 

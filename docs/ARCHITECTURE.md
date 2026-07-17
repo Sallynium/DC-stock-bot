@@ -174,15 +174,22 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   `shioaji==1.5.6`（本機實測過的確切版本）。**教訓：行為會隨版本浮動、
   且沒有型別檢查、只在執行期才會炸的第三方套件，一律鎖確切版本號，
   不要用 `>=`**。
-- **2026-07-17｜NewsCatcher 403（Cloudflare 擋 bot UA）**：
+- **2026-07-17｜NewsCatcher 403（Cloudflare 擋 bot UA）→ 換 UA 後仍 403**：
   `services/newscatcher.py` 原本沿用 codebase 一貫「誠實表明是機器人」
   的 User-Agent（比照 `twse.py` 的 `StockMasterBot/1.0 (...)` 慣例），
-  但 NewsCatcher CatchAll 前面掛 Cloudflare，會把這類 UA 直接擋掉回
-  403；本機互動測試當下原本用瀏覽器樣式 UA 才測通過，但寫進正式程式碼
-  時手滑套用了慣用的誠實 UA，兩者不一致。已改回瀏覽器樣式 UA 並在
-  `_headers()` 加註解說明。**教訓：不是同一個 codebase 內所有外部 API
-  都吃同一套 UA 慣例；本機驗證過、確認能用的請求設定要原封不動搬進
-  正式程式碼，不要憑印象重寫**。
+  被 NewsCatcher CatchAll 前面的 Cloudflare 擋掉回 403；改成瀏覽器樣式
+  UA 後，**本機重測完全正常（同一支未改過的程式碼可重複成功送出任務），
+  但 Zeabur 部署後仍然 403**。同一個 commit、同一組 header，本機過得去、
+  Zeabur 過不去，代表問題根源**不是 UA 內容**，而是 Zeabur 的雲端主機
+  IP 被 Cloudflare 的機器人信譽評分擋下（資料中心 IP 段常見於此類封鎖，
+  跟 header 怎麼寫無關）。目前**尚未解決**，已把 `submit_job`/`_get_status`/
+  `fetch_results` 的錯誤處理從 `raise_for_status()`（會吞掉回應內容）
+  改成手動檢查狀態碼＋記錄完整回應內容，往後至少能看到 Cloudflare
+  實際回了什麼（而非只有一行 `403 Forbidden`）。晨報該區塊會持續顯示
+  「⚠️ 該項數據暫時無法取得」，其餘三區塊不受影響（設計上就是允許單一
+  數據源降級）。下一步可能要嘗試：聯絡 NewsCatcher 客服詢問能否放行
+  Zeabur 的 IP／改走非資料中心的出口路由；** header 調整已知無效，
+  不要再往這個方向嘗試**。
 
 ## 12. 文件地圖
 

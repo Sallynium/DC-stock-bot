@@ -45,11 +45,17 @@ async def submit_job(query: str, limit: int = 10) -> str | None:
                 json={"query": query, "limit": limit},
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
-                resp.raise_for_status()
+                if resp.status != 200:
+                    body = await resp.text()
+                    logger.error(
+                        "NewsCatcher 送出任務失敗 (query=%r): HTTP %d %s",
+                        query, resp.status, body[:500],
+                    )
+                    return None
                 data = await resp.json()
                 return data.get("job_id")
     except Exception:
-        logger.exception("NewsCatcher 送出任務失敗 (query=%r)", query)
+        logger.exception("NewsCatcher 送出任務發生例外 (query=%r)", query)
         return None
 
 
@@ -60,10 +66,16 @@ async def _get_status(job_id: str) -> dict[str, Any] | None:
                 f"{BASE_URL}/catchAll/status/{job_id}",
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
-                resp.raise_for_status()
+                if resp.status != 200:
+                    body = await resp.text()
+                    logger.error(
+                        "NewsCatcher 查詢任務狀態失敗 (job_id=%s): HTTP %d %s",
+                        job_id, resp.status, body[:500],
+                    )
+                    return None
                 return await resp.json()
     except Exception:
-        logger.exception("NewsCatcher 查詢任務狀態失敗 (job_id=%s)", job_id)
+        logger.exception("NewsCatcher 查詢任務狀態發生例外 (job_id=%s)", job_id)
         return None
 
 
@@ -102,11 +114,17 @@ async def fetch_results(job_id: str) -> list[dict[str, Any]]:
                 f"{BASE_URL}/catchAll/pull/{job_id}",
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
-                resp.raise_for_status()
+                if resp.status != 200:
+                    body = await resp.text()
+                    logger.error(
+                        "NewsCatcher 拉取結果失敗 (job_id=%s): HTTP %d %s",
+                        job_id, resp.status, body[:500],
+                    )
+                    return []
                 data = await resp.json()
                 return data.get("all_records") or []
     except Exception:
-        logger.exception("NewsCatcher 拉取結果失敗 (job_id=%s)", job_id)
+        logger.exception("NewsCatcher 拉取結果發生例外 (job_id=%s)", job_id)
         return []
 
 

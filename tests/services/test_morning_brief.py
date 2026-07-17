@@ -24,7 +24,7 @@ async def test_execute_assembles_all_sections_on_full_success(monkeypatch):
         AsyncMock(return_value=_snapshot()),
     )
     monkeypatch.setattr(
-        morning_brief.newscatcher, "fetch_morning_news",
+        morning_brief.marketaux, "fetch_morning_news",
         AsyncMock(return_value="- 台積電Q2淨利大增77%"),
     )
     monkeypatch.setattr(
@@ -48,7 +48,7 @@ async def test_execute_degrades_each_section_independently(monkeypatch):
         morning_brief.shioaji_client, "fetch_futures_snapshot", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(
-        morning_brief.newscatcher, "fetch_morning_news", AsyncMock(return_value="")
+        morning_brief.marketaux, "fetch_morning_news", AsyncMock(return_value="")
     )
     monkeypatch.setattr(
         morning_brief.gemini_ai,

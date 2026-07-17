@@ -38,7 +38,7 @@ services/ (引擎層：數據抓取、量化計算、AI prompt)
 | — 即時報價 | `/quote` | quote.py | shioaji_client, market | 交易所級報價，yfinance 備援 |
 | G 自然語言選股 | `/推薦 條件:<白話> 檔數:<1-10>` | recommend.py | nl_screener, gemini_ai | 白話 → 因子 DSL → 篩選 → 決選 N 檔 |
 | H 夜間策略掃描 | `/夜掃*`；排程開盤日 21:00 | night_scan.py | night_screener, tpex, twse, finmind | 法人鎖碼·窒息量築底，上市+上櫃，頻道訂閱推播 |
-| I 晨間簡報 | `/晨報*`；排程開盤日 06:30 | morning_brief.py | morning_brief, us_market, shioaji_client, newscatcher, gemini_ai | 美股收盤+台指期夜盤+ADR+財經新聞+AI開盤展望，四區塊獨立降級 |
+| I 晨間簡報 | `/晨報*`；排程開盤日 06:30 | morning_brief.py | morning_brief, us_market, shioaji_client, marketaux, gemini_ai | 美股收盤+台指期夜盤+ADR+財經新聞+AI開盤展望，四區塊獨立降級 |
 | — 功能總覽 | `/help` | help_info.py | — | 靜態指令清單，標注頻道綁定 |
 
 ## 3. 數據源分工（為什麼有四個源）
@@ -51,7 +51,7 @@ services/ (引擎層：數據抓取、量化計算、AI prompt)
 | **yfinance** (`services/market.py` 備援層) | Shioaji 故障/未設金鑰時的行情 fallback；日 K 歷史 | 有延遲、偶發抓不到 |
 | **TPEx** (`services/tpex.py`) | 上櫃三大法人買賣超日報（模組 H） | www 接口帶西元日期可查歷史日；fields 名稱重複、解析用固定索引（row[10]=外資合計、row[13]=投信）；非交易日 stat=ok 但 data 空 |
 | **yfinance 美股** (`services/us_market.py`) | 美股三大指數＋台積電 ADR 收盤快照（模組 I） | 同步庫走 `asyncio.to_thread`；單一標的失敗只跳過該檔 |
-| **NewsCatcher** (`services/newscatcher.py`) | CatchAll 財經新聞搜尋（模組 I） | 任務制 API（submit→poll→pull），實測 ~2 分鐘、文件最壞 15 分鐘；帳號同時只能跑 1 個 job（模組級 asyncio.Lock 序列化）；輪詢逾時上限 720s；未設金鑰回空值降級；**前面掛 Cloudflare，`User-Agent` 必須是瀏覽器樣式**，用 codebase 慣用的誠實 bot UA 會被擋 403（見第 11 節） |
+| **Marketaux** (`services/marketaux.py`) | 財經新聞搜尋＋情緒分數（模組 I，取代 NewsCatcher，見第 11 節） | 同步 REST API（`GET /v1/news/all`，即時回應，非任務制）；按 `symbols`（如 `TSM`）查詢，回傳含 `entities[].sentiment_score`；免費方案 100 次/日，晨報一天只用 1 次；未設金鑰回空值降級 |
 
 `services/market.py` 是行情雙源 facade：**Shioaji 優先 → yfinance 備援**，
 對外函式簽名固定（`fetch_latest_prices` 批量 / `fetch_latest_price` /
@@ -109,7 +109,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 | 個股名稱 | finmind.py `_name_cache` | 進程生命週期 |
 | Shioaji 登入 | shioaji_client.py `_api` 單例 | 呼叫失敗 `_reset()` → 下次自動重登 |
 | 夜掃結果 | night_scan.py `NightScanCog._cache` | `DailyCache` 同 15:30 線；數據源異常（data_date 空）不快取 |
-| 晨報結果 | morning_brief.py `MorningBriefCog._cache` | `DailyCache(boundary=time(0,0))` 只在跨日失效；**不論部分區塊降級皆快取**（NewsCatcher 帳號 1 job 限制，避免同日重複觸發） |
+| 晨報結果 | morning_brief.py `MorningBriefCog._cache` | `DailyCache(boundary=time(0,0))` 只在跨日失效；**不論部分區塊降級皆快取**（避免同一天內反覆重打三個外部數據源） |
 
 ## 7. 錯誤處理慣例
 
@@ -182,14 +182,17 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   但 Zeabur 部署後仍然 403**。同一個 commit、同一組 header，本機過得去、
   Zeabur 過不去，代表問題根源**不是 UA 內容**，而是 Zeabur 的雲端主機
   IP 被 Cloudflare 的機器人信譽評分擋下（資料中心 IP 段常見於此類封鎖，
-  跟 header 怎麼寫無關）。目前**尚未解決**，已把 `submit_job`/`_get_status`/
-  `fetch_results` 的錯誤處理從 `raise_for_status()`（會吞掉回應內容）
-  改成手動檢查狀態碼＋記錄完整回應內容，往後至少能看到 Cloudflare
-  實際回了什麼（而非只有一行 `403 Forbidden`）。晨報該區塊會持續顯示
-  「⚠️ 該項數據暫時無法取得」，其餘三區塊不受影響（設計上就是允許單一
-  數據源降級）。下一步可能要嘗試：聯絡 NewsCatcher 客服詢問能否放行
-  Zeabur 的 IP／改走非資料中心的出口路由；** header 調整已知無效，
-  不要再往這個方向嘗試**。
+  跟 header 怎麼寫無關）。已把 `submit_job`/`_get_status`/`fetch_results`
+  的錯誤處理從 `raise_for_status()`（會吞掉回應內容）改成手動檢查狀態碼
+  ＋記錄完整回應內容，往後遇到類似情況至少能看到對方實際回了什麼
+  （而非只有一行 `403 Forbidden`）。**最終解法：整個換掉新聞來源**——
+  改用 Marketaux（`services/marketaux.py`，同步 REST API、免費 100
+  次/日、無需信用卡），同樣的呼叫方式（含誠實 bot UA，完全沒改成瀏覽器
+  樣式）在本機與（間接證據：架構相同）預期在 Zeabur 上都正常，`services/newscatcher.py`
+  與其測試已刪除。**教訓：當一個外部服務的網路層問題卡在對方的資安機制
+  上、自己完全無法控制時（IP 信譽、Cloudflare 規則），與其花時間繞過，
+  不如優先評估「換一個做同件事、但架構更簡單/更不容易被擋的服務」——
+  本例中 Marketaux 的同步 REST 設計從根本上避開了整個問題，而不是治標**。
 
 ## 12. 文件地圖
 

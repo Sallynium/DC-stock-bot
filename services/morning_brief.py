@@ -2,12 +2,16 @@
 
 spec: docs/superpowers/specs/2026-07-16-morning-brief-design.md
 彙整美股三大指數、台積電 ADR (yfinance)、台股夜盤台指期 (Shioaji)、
-財經新聞摘要 (NewsCatcher)，交給 Gemini 摘要對今日台股開盤的影響。
+財經新聞摘要 (Marketaux)，交給 Gemini 摘要對今日台股開盤的影響。
+
+新聞來源原用 NewsCatcher CatchAll，該服務的非同步任務端點在 Zeabur 上
+持續遭 Cloudflare 擋 403（本機驗證過同一支程式碼完全正常，判定是雲端
+主機 IP 被判定為高風險），已改用 Marketaux 的同步 REST API 徹底避開
+該問題；詳見 docs/ARCHITECTURE.md「生產環境踩過的坑」一節。
 
 四個區塊各自獨立降級：任一數據源失敗只在該區塊標記為不可用，
 不拖垮整份簡報 (沿用「數據源故障 ≠ 沒有標的通過」的誠實原則)。
-三個數據源彼此獨立，用 asyncio.gather 併行擷取——新聞任務耗時最久
-(可達 12 分鐘)，不應讓美股/期貨等秒級查詢陪著它依序等待。
+三個數據源彼此獨立，用 asyncio.gather 併行擷取。
 """
 from __future__ import annotations
 
@@ -15,11 +19,11 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 
-from services import gemini_ai, newscatcher, shioaji_client, us_market
+from services import gemini_ai, marketaux, shioaji_client, us_market
 
 logger = logging.getLogger(__name__)
 
-NEWS_QUERY = "台積電 ADR 或 美股大盤 或 半導體類股 今日重大財經新聞"
+NEWS_SYMBOLS = "TSM"  # Marketaux 實體代號：台積電 ADR
 
 US_LABELS = {
     "dow": "道瓊工業指數",
@@ -71,7 +75,7 @@ async def execute() -> MorningBriefResult:
     us_indices, txf, news_text = await asyncio.gather(
         us_market.fetch_us_snapshot(),
         shioaji_client.fetch_futures_snapshot(),
-        newscatcher.fetch_morning_news(NEWS_QUERY),
+        marketaux.fetch_morning_news(NEWS_SYMBOLS),
     )
     result.us_indices = us_indices
     result.txf = txf

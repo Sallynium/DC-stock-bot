@@ -30,7 +30,9 @@ _lock = asyncio.Lock()
 def _headers() -> dict[str, str]:
     return {
         "x-api-key": config.NEWSCATCHER_API_KEY,
-        "User-Agent": "StockMasterBot/1.0 (Discord stock assistant)",
+        # CatchAll 前面掛 Cloudflare，會擋掉表明自己是機器人的 UA (403)；
+        # 實測 (2026-07-16/17) 必須用瀏覽器樣式 UA 才能通過。
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     }
 
 

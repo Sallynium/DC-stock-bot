@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import discord
@@ -16,6 +17,7 @@ from discord.ext import commands
 
 import config
 from db.session import init_db
+from services import finmind, twse
 
 logging.basicConfig(
     level=logging.INFO,
@@ -145,6 +147,11 @@ class StockMasterBot(commands.Bot):
                 type=discord.ActivityType.watching, name="台股盤勢 📈"
             )
         )
+
+    async def close(self) -> None:
+        """優雅關閉：Discord 連線收尾後，釋放共用 HTTP 連線池。"""
+        await super().close()
+        await asyncio.gather(twse.close_session(), finmind.close_session())
 
     async def on_disconnect(self) -> None:
         logger.warning("Discord Gateway 連線中斷，等待自動重連...")

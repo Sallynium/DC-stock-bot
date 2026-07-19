@@ -21,6 +21,25 @@ BASE_URL = "https://api.finmindtrade.com/api/v4/data"
 MAX_RETRIES = 5
 BASE_BACKOFF_SECONDS = 2.0
 
+# 模組級共用 session：選股/夜掃一輪最多打數十個個股級請求，
+# 每請求重建 session 會重複 TCP/TLS 握手、也拿不到連線池與 DNS 快取
+_session: aiohttp.ClientSession | None = None
+
+
+def _get_session() -> aiohttp.ClientSession:
+    global _session
+    if _session is None or _session.closed:
+        _session = aiohttp.ClientSession()
+    return _session
+
+
+async def close_session() -> None:
+    """釋放共用連線池 (bot 關閉時呼叫)。"""
+    global _session
+    if _session is not None:
+        await _session.close()
+        _session = None
+
 
 async def _request(
     dataset: str,
@@ -48,35 +67,35 @@ async def _request(
     if config.FINMIND_API_KEY:
         params["token"] = config.FINMIND_API_KEY
 
+    session = _get_session()
     for attempt in range(MAX_RETRIES):
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(BASE_URL, params=params, timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as resp:
-                    # 429 = rate limit；402 = 免費版配額用盡 —— 兩者都是
-                    # 「暫時性」限制，退避重試而非當成永久錯誤立即放棄
-                    if resp.status in (402, 429):
-                        sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
-                        logger.warning(
-                            "FinMind HTTP %d 配額/流量限制 (%s)，退避 %.1fs 後重試",
-                            resp.status, dataset, sleep_for,
-                        )
-                        await asyncio.sleep(sleep_for)
-                        continue
-                    if 400 <= resp.status < 500:
-                        # 權限不足/參數錯誤等永久性錯誤，重試無意義
-                        detail = ""
-                        try:
-                            detail = (await resp.json()).get("msg", "")
-                        except Exception:
-                            pass
-                        logger.error(
-                            "FinMind %s (%s) 拒絕請求 HTTP %d: %s",
-                            dataset, data_id, resp.status, detail,
-                        )
-                        return pd.DataFrame()
-                    resp.raise_for_status()
-                    payload = await resp.json()
-                    return pd.DataFrame(payload.get("data", []))
+            async with session.get(BASE_URL, params=params, timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as resp:
+                # 429 = rate limit；402 = 免費版配額用盡 —— 兩者都是
+                # 「暫時性」限制，退避重試而非當成永久錯誤立即放棄
+                if resp.status in (402, 429):
+                    sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
+                    logger.warning(
+                        "FinMind HTTP %d 配額/流量限制 (%s)，退避 %.1fs 後重試",
+                        resp.status, dataset, sleep_for,
+                    )
+                    await asyncio.sleep(sleep_for)
+                    continue
+                if 400 <= resp.status < 500:
+                    # 權限不足/參數錯誤等永久性錯誤，重試無意義
+                    detail = ""
+                    try:
+                        detail = (await resp.json()).get("msg", "")
+                    except Exception:
+                        pass
+                    logger.error(
+                        "FinMind %s (%s) 拒絕請求 HTTP %d: %s",
+                        dataset, data_id, resp.status, detail,
+                    )
+                    return pd.DataFrame()
+                resp.raise_for_status()
+                payload = await resp.json()
+                return pd.DataFrame(payload.get("data", []))
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             # aiohttp 總逾時拋出的是 asyncio.TimeoutError (非 ClientError 子類)，
             # 不攔截會直接炸出重試迴圈、讓整個 slash command 掛死

@@ -39,19 +39,38 @@ _SSL_CTX.verify_flags &= ~ssl.VERIFY_X509_STRICT
 
 _HEADERS = {"User-Agent": "StockMasterBot/1.0 (Discord stock assistant)"}
 
+# 模組級共用 session：_collect_days 一輪最多打 20 個請求，
+# 每請求重建 session 會重複 TCP/TLS 握手、也拿不到連線池與 DNS 快取
+_session: aiohttp.ClientSession | None = None
+
+
+def _get_session() -> aiohttp.ClientSession:
+    global _session
+    if _session is None or _session.closed:
+        _session = aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(ssl=_SSL_CTX), headers=_HEADERS
+        )
+    return _session
+
+
+async def close_session() -> None:
+    """釋放共用連線池 (bot 關閉時呼叫)。"""
+    global _session
+    if _session is not None:
+        await _session.close()
+        _session = None
+
 
 async def _get_json(url: str, params: dict[str, Any] | None = None) -> Any:
     """帶退避重試的 GET，回傳解析後 JSON (失敗時為 None)。"""
+    session = _get_session()
     for attempt in range(MAX_RETRIES):
         try:
-            async with aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(ssl=_SSL_CTX), headers=_HEADERS
-            ) as session:
-                async with session.get(
-                    url, params=params, timeout=aiohttp.ClientTimeout(total=60)
-                ) as resp:
-                    resp.raise_for_status()
-                    return await resp.json(content_type=None)
+            async with session.get(
+                url, params=params, timeout=aiohttp.ClientTimeout(total=60)
+            ) as resp:
+                resp.raise_for_status()
+                return await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
             logger.warning("TWSE 請求異常 (%s): %s，%.1fs 後重試", url, exc, sleep_for)

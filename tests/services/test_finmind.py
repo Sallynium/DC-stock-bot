@@ -1,11 +1,21 @@
 import asyncio
 from unittest.mock import AsyncMock
 
+import pytest
+
 from services import finmind
+
+
+@pytest.fixture(autouse=True)
+def _fresh_http_session(monkeypatch):
+    # 模組級共用 session 單例會跨測試殘留 (拿到上一個測試的 mock)，逐測試重置
+    monkeypatch.setattr(finmind, "_session", None)
 
 
 class _TimeoutClientSession:
     """模擬 aiohttp 總逾時：session.get 一被呼叫就拋 asyncio.TimeoutError。"""
+
+    closed = False
 
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -44,6 +54,8 @@ class _FakeGetCM:
 
 def _session_with_status(status: int, captured_params: dict | None = None):
     class _Session:
+        closed = False
+
         def __init__(self, *args, **kwargs) -> None:
             pass
 

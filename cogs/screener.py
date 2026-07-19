@@ -125,9 +125,7 @@ class ScreenerCog(commands.Cog):
         )
         embed.set_footer(text=FOOTER_TEXT)
 
-        # Gemini 失敗訊息 (⚠️ 開頭) 不快取，讓使用者可立即重試
-        if not analysis.startswith("⚠️"):
-            self._ai_cache.set(key, embed)
+        self._ai_cache.set(key, embed)
         await interaction.followup.send(embed=embed)
 
 

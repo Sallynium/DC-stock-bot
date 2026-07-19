@@ -200,8 +200,9 @@ def _technical_verdict(price: pd.DataFrame, data_date: str) -> tuple[str, dict]:
 
 async def execute() -> NightScanResult:
     """全市場掃描：連買初篩 → 前 DEEP_CAP 檔深度驗證 → 通過清單。"""
-    universe = await twse.get_universe()
-    twse_days, tpex_days = await asyncio.gather(
+    # 股票池 (FinMind) 與上市/上櫃法人日報互相獨立，三者併發抓取
+    universe, twse_days, tpex_days = await asyncio.gather(
+        twse.get_universe(),
         twse.fetch_t86_days(need=STREAK_WINDOW),
         tpex.fetch_inst_days(need=STREAK_WINDOW),
     )

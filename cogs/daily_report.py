@@ -131,7 +131,7 @@ class DailyReportCog(commands.Cog):
     # ---------- 排程核心：15:30 全量日報 ----------
 
     async def run_daily_report(self) -> None:
-        """讀取所有激活追蹤，逐頻道推送日報。"""
+        """讀取所有激活追蹤，同股只建一次報告 (省 FinMind 額度)，逐頻道推送。"""
         async with SessionFactory() as session:
             rows = (
                 await session.execute(
@@ -139,23 +139,32 @@ class DailyReportCog(commands.Cog):
                 )
             ).scalars().all()
 
-        # (channel_id, ticker) 去重，同頻道同股只發一份
-        targets = {(r.channel_id, r.ticker) for r in rows}
-        logger.info("盤後日報開始：共 %d 份", len(targets))
+        # ticker → 頻道集合：同股被多頻道追蹤時共用同一份報告數據
+        by_ticker: dict[str, set[int]] = {}
+        for r in rows:
+            by_ticker.setdefault(r.ticker, set()).add(r.channel_id)
+        total = sum(len(chs) for chs in by_ticker.values())
+        logger.info("盤後日報開始：%d 檔標的、共 %d 份", len(by_ticker), total)
 
-        for channel_id, ticker in targets:
+        for ticker, channel_ids in by_ticker.items():
             try:
-                embed, view = await self.build_report(ticker)
-                if embed is None:
-                    logger.warning("跳過 %s：無數據", ticker)
-                    continue
-                channel = self.bot.get_channel(channel_id)
-                if channel is None:
-                    channel = await self.bot.fetch_channel(channel_id)
-                await channel.send(embed=embed, view=view)
-                await asyncio.sleep(1)  # 避免 Discord rate limit
+                embed, _ = await self.build_report(ticker)
             except Exception:
-                logger.exception("推送 %s 日報至頻道 %s 失敗", ticker, channel_id)
+                logger.exception("產生 %s 日報失敗", ticker)
+                continue
+            if embed is None:
+                logger.warning("跳過 %s：無數據", ticker)
+                continue
+            for channel_id in channel_ids:
+                try:
+                    channel = self.bot.get_channel(channel_id)
+                    if channel is None:
+                        channel = await self.bot.fetch_channel(channel_id)
+                    # view 每則訊息各建一份 (無狀態 DynamicItem，建構零成本)
+                    await channel.send(embed=embed, view=build_analysis_view(ticker))
+                    await asyncio.sleep(1)  # 避免 Discord rate limit
+                except Exception:
+                    logger.exception("推送 %s 日報至頻道 %s 失敗", ticker, channel_id)
 
     async def build_report(self, ticker: str):
         """並行請求四大關鍵數據包 → 指標清洗合併 → 產出 Embed + 按鈕 View。"""

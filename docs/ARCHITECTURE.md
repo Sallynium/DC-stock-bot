@@ -1,6 +1,7 @@
 # StockMaster Bot 架構說明書
 
-最後更新：2026-07-15（涵蓋模組 A–H）
+最後更新：2026-07-19（涵蓋模組 A–H；本次為全專案效能優化，見
+`docs/handoff/2026-07-19-optimization-handoff.md`）
 
 > 給接手開發者/AI：這份是全局地圖。動工前先讀這份 + 最新的
 > `docs/handoff/`，個別功能的設計決策見 `docs/superpowers/specs/`。
@@ -113,7 +114,13 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   「數據源異常」而非「今日無標的」——把故障包裝成紀律性空手會誤導交易決策。
 - 個股級批量檢查一律 `gather(return_exceptions=True)`：單檔失敗捨棄該檔，不拖垮整批。
 - cog 載入與 app command 有全域錯誤隔離（bot.py）。
-- 對外 API 全部帶指數退避；FinMind 4xx（429 除外）不重試。
+- 對外 API 全部帶指數退避；FinMind 4xx（402/429 除外）不重試；
+  **最後一次重試失敗後不再退避 sleep**（沒有下一次了，多睡只是拖慢失敗回報）。
+- **HTTP 層共用 session**：twse.py 與 finmind.py 各持一個模組級
+  `aiohttp.ClientSession` 單例（lazy 建立、`bot.close()` 時釋放），
+  不要改回每請求新建 session——連線池與 TLS 握手成本差很多。
+  測試 mock `ClientSession` 時記得比照 test_finmind.py 用 autouse fixture
+  重置 `_session` 單例。
 
 ## 8. 資料庫與排程
 
@@ -133,8 +140,12 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 
 ## 10. 測試與開發環境
 
-- pytest（asyncio auto 模式，見 pytest.ini），目前 **113 個測試**；
+- pytest（asyncio auto 模式，見 pytest.ini），目前 **115 個測試**；
   執行：`.venv\Scripts\python.exe -m pytest -q`。
+- 依賴分兩份：`requirements.txt`（production image 用）與
+  `requirements-dev.txt`（含 pytest，本地開發裝這份）。
+- `.dockerignore` 已排除 `.venv`/`.git`/`tests`/`docs` 等，
+  勿刪——`COPY . .` 沒有它會把數百 MB 塞進 image。
 - **一律用 `.venv\Scripts\python.exe`**：PATH 上裸的 `python`（D:\Python36，
   實為 3.13.2）沒裝依賴。
 - Windows 主控台 cp950：印中文的腳本先 `$env:PYTHONIOENCODING='utf-8'`。

@@ -83,7 +83,8 @@ async def test_request_retries_on_402_quota_exhaustion(monkeypatch):
     df = await finmind.fetch_daily_price("2330", days=10)
 
     assert df.empty
-    assert sleep_mock.await_count == finmind.MAX_RETRIES  # 走完退避重試，非立即放棄
+    # 走完退避重試，非立即放棄；最後一次失敗後不再退避 (沒有下一次了)
+    assert sleep_mock.await_count == finmind.MAX_RETRIES - 1
 
 
 async def test_request_keeps_empty_data_id_out_of_market_wide_semantics(monkeypatch):

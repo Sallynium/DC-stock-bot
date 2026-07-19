@@ -72,10 +72,13 @@ async def _get_json(url: str, params: dict[str, Any] | None = None) -> Any:
                 resp.raise_for_status()
                 return await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            # 最後一次失敗不再退避 (沒有下一次了，多睡只是拖慢失敗回報)
+            if attempt + 1 == MAX_RETRIES:
+                logger.error("TWSE %s 重試 %d 次後仍失敗: %s", url, MAX_RETRIES, exc)
+                return None
             sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
             logger.warning("TWSE 請求異常 (%s): %s，%.1fs 後重試", url, exc, sleep_for)
             await asyncio.sleep(sleep_for)
-    logger.error("TWSE %s 重試 %d 次後仍失敗", url, MAX_RETRIES)
     return None
 
 

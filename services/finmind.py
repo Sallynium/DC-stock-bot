@@ -74,6 +74,9 @@ async def _request(
                 # 429 = rate limit；402 = 免費版配額用盡 —— 兩者都是
                 # 「暫時性」限制，退避重試而非當成永久錯誤立即放棄
                 if resp.status in (402, 429):
+                    # 最後一次仍被限流 → 不再退避，直接交給迴圈後的失敗回報
+                    if attempt + 1 == MAX_RETRIES:
+                        break
                     sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
                     logger.warning(
                         "FinMind HTTP %d 配額/流量限制 (%s)，退避 %.1fs 後重試",
@@ -99,6 +102,9 @@ async def _request(
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             # aiohttp 總逾時拋出的是 asyncio.TimeoutError (非 ClientError 子類)，
             # 不攔截會直接炸出重試迴圈、讓整個 slash command 掛死
+            if attempt + 1 == MAX_RETRIES:
+                logger.warning("FinMind 請求異常 (%s): %s", dataset, exc)
+                break  # 最後一次失敗不再退避，直接回報
             sleep_for = BASE_BACKOFF_SECONDS * (2**attempt)
             logger.warning("FinMind 請求異常 (%s): %s，%.1fs 後重試", dataset, exc, sleep_for)
             await asyncio.sleep(sleep_for)

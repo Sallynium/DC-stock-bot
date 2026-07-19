@@ -7,16 +7,21 @@
 """
 from __future__ import annotations
 
+import asyncio
+
 import pandas as pd
 
 from services import finmind
 
 
 async def build_why_context(ticker: str) -> str:
-    name = await finmind.fetch_stock_name(ticker)
-    daily = await finmind.fetch_daily_price(ticker, days=10)
-    inst = await finmind.fetch_institutional(ticker, days=5)
-    news = await finmind.fetch_news(ticker, days=2)
+    # 四包數據互相獨立，並發抓取 (與 daily_report.build_report 同慣例)
+    name, daily, inst, news = await asyncio.gather(
+        finmind.fetch_stock_name(ticker),
+        finmind.fetch_daily_price(ticker, days=10),
+        finmind.fetch_institutional(ticker, days=5),
+        finmind.fetch_news(ticker, days=2),
+    )
 
     lines = [f"分析標的：{ticker} {name}"]
 
@@ -47,9 +52,11 @@ async def build_why_context(ticker: str) -> str:
 
 
 async def build_revenue_context(ticker: str) -> str:
-    name = await finmind.fetch_stock_name(ticker)
     # 多抓 20 個月：近 6 個月每一筆都能對照去年同月計算 YoY
-    rev = await finmind.fetch_month_revenue(ticker, months=20)
+    name, rev = await asyncio.gather(
+        finmind.fetch_stock_name(ticker),
+        finmind.fetch_month_revenue(ticker, months=20),
+    )
     if rev.empty:
         return ""
 
@@ -78,8 +85,10 @@ async def build_revenue_context(ticker: str) -> str:
 
 
 async def build_sentiment_context(ticker: str) -> str:
-    name = await finmind.fetch_stock_name(ticker)
-    news = await finmind.fetch_news(ticker, days=1)
+    name, news = await asyncio.gather(
+        finmind.fetch_stock_name(ticker),
+        finmind.fetch_news(ticker, days=1),
+    )
     news_lines = _format_news(news, limit=15)
     if not news_lines:
         return ""  # 交由空值安全閥

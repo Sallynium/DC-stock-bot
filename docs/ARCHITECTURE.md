@@ -188,11 +188,26 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   （而非只有一行 `403 Forbidden`）。**最終解法：整個換掉新聞來源**——
   改用 Marketaux（`services/marketaux.py`，同步 REST API、免費 100
   次/日、無需信用卡），同樣的呼叫方式（含誠實 bot UA，完全沒改成瀏覽器
-  樣式）在本機與（間接證據：架構相同）預期在 Zeabur 上都正常，`services/newscatcher.py`
-  與其測試已刪除。**教訓：當一個外部服務的網路層問題卡在對方的資安機制
-  上、自己完全無法控制時（IP 信譽、Cloudflare 規則），與其花時間繞過，
-  不如優先評估「換一個做同件事、但架構更簡單/更不容易被擋的服務」——
-  本例中 Marketaux 的同步 REST 設計從根本上避開了整個問題，而不是治標**。
+  樣式），`services/newscatcher.py` 與其測試已刪除。2026-07-21 已在 Zeabur
+  正式排程跑出真實新聞內容，**確認 Zeabur 上完全正常，問題徹底解決**。
+  **教訓：當一個外部服務的網路層問題卡在對方的資安機制上、自己完全
+  無法控制時（IP 信譽、Cloudflare 規則），與其花時間繞過，不如優先評估
+  「換一個做同件事、但架構更簡單/更不容易被擋的服務」——本例中 Marketaux
+  的同步 REST 設計從根本上避開了整個問題，而不是治標**。
+- **2026-07-21｜晨報 Embed 欄位超過 Discord 1024 字元上限，整則推播失效**：
+  Marketaux 換上後新聞抓得到了，但 `build_news_summary` 一次組 5 則新聞
+  （含標題+描述+情緒分數）疊起來常常超過 Discord 單一 Embed 欄位 1024
+  字元上限；一旦超過，`channel.send()` 直接被 Discord 判 400 拒絕，
+  **整則訊息完全沒送出**，但 APScheduler 日誌仍顯示 `run_morning_brief`
+  「executed successfully」（因為排程本身有跑，例外是被 cog 內的
+  per-channel try/except 接住並記錄，只是使用者端什麼都沒收到）。
+  已在 `cogs/morning_brief.py` 加 `_clamp()`，統一在組 Embed 欄位時裁切
+  到 1024 字元以內；`services/morning_brief.py` 組給 Gemini 看的 context
+  維持完整長度不受影響（裁切只發生在顯示層，不影響 AI 摘要品質）。
+  **教訓：排程 job「執行成功」不代表使用者真的收到東西**——中間任何一步
+  被 try/except 接住的例外都會讓日誌看起來正常、但實際上沒有对外效果；
+  Discord Embed 的欄位長度上限（1024）是使用外部拼接文字組 Embed 時
+  必須主動裁切的邊界，不能假設內容一定夠短**。
 
 ## 12. 文件地圖
 

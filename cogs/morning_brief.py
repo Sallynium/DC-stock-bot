@@ -3,7 +3,7 @@
 - /晨報訂閱 /晨報退訂  頻道級推播訂閱 (比照 /夜掃訂閱 的頻道綁定模式)
 - /晨報               立即執行 (當日結果快取，重複查詢不重跑；
                       不論部分區塊是否降級皆快取，避免同日重複觸發
-                      NewsCatcher 帳號僅有的 1 個 job 名額)
+                      三個外部數據源)
 - run_morning_brief() APScheduler 於週一至週五 06:30 呼叫
 """
 from __future__ import annotations
@@ -24,8 +24,15 @@ from services.dailycache import DailyCache
 logger = logging.getLogger(__name__)
 
 TITLE = "🌅 晨間簡報｜美股收盤 · 台股夜盤 · 開盤前情報"
-FOOTER_TEXT = "yfinance · Shioaji · NewsCatcher · 僅供研究參考，非投資建議"
+FOOTER_TEXT = "yfinance · Shioaji · Marketaux · 僅供研究參考，非投資建議"
 _UNAVAILABLE = "⚠️ 該項數據暫時無法取得"
+_DISCORD_FIELD_LIMIT = 1024  # Discord Embed 單一欄位上限，超過整則 send() 會被拒絕 (400)
+
+
+def _clamp(text: str, limit: int = _DISCORD_FIELD_LIMIT) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
 
 
 def build_brief_embed(result: morning_brief.MorningBriefResult) -> discord.Embed:
@@ -37,14 +44,14 @@ def build_brief_embed(result: morning_brief.MorningBriefResult) -> discord.Embed
             for key, label in morning_brief.US_LABELS.items()
             if key in result.us_indices
         ]
-        embed.add_field(name="📈 美股收盤", value="\n".join(lines), inline=False)
+        embed.add_field(name="📈 美股收盤", value=_clamp("\n".join(lines)), inline=False)
     else:
         embed.add_field(name="📈 美股收盤", value=_UNAVAILABLE, inline=False)
 
     if result.txf is not None:
         embed.add_field(
             name="🌙 台指期夜盤",
-            value=f"收盤 {result.txf.close:,.0f}（{result.txf.change_pct:+.2f}%）",
+            value=_clamp(f"收盤 {result.txf.close:,.0f}（{result.txf.change_pct:+.2f}%）"),
             inline=False,
         )
     else:
@@ -52,12 +59,12 @@ def build_brief_embed(result: morning_brief.MorningBriefResult) -> discord.Embed
 
     embed.add_field(
         name="📰 相關財經新聞",
-        value=result.news_text if result.news_text else _UNAVAILABLE,
+        value=_clamp(result.news_text) if result.news_text else _UNAVAILABLE,
         inline=False,
     )
     embed.add_field(
         name="🤖 今日開盤展望",
-        value=result.blurb if result.blurb else _UNAVAILABLE,
+        value=_clamp(result.blurb) if result.blurb else _UNAVAILABLE,
         inline=False,
     )
     embed.set_footer(text=FOOTER_TEXT)

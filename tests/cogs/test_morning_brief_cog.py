@@ -57,3 +57,15 @@ def test_embed_partial_failure_only_marks_failed_sections():
     assert not values["📈 美股收盤"].startswith("⚠️")
     assert values["🌙 台指期夜盤"].startswith("⚠️")
     assert not values["📰 相關財經新聞"].startswith("⚠️")
+
+
+def test_embed_clamps_oversized_field_to_discord_limit():
+    # 2026-07-21 生產環境事故：Marketaux 5 則新聞疊起來超過 Discord 單一
+    # 欄位 1024 字元上限，導致 channel.send() 整則被拒絕、早上完全沒推播
+    result = MorningBriefResult(
+        news_text="- " + "測試新聞內容" * 200,  # 遠超過 1024 字元
+        blurb="測試摘要" * 100,
+    )
+    embed = morning_brief_cog.build_brief_embed(result)
+    for field in embed.fields:
+        assert len(field.value) <= 1024

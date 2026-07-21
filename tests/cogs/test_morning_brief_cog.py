@@ -28,21 +28,21 @@ def test_embed_shows_all_sections_on_full_success():
         blurb="美股收紅，台指期夜盤走弱，今日開盤可能震盪。",
     )
     embed = morning_brief_cog.build_brief_embed(result)
-    values = {f.name: f.value for f in embed.fields}
-    assert "道瓊工業指數" in values["📈 美股收盤"]
-    assert "44,831" in values["🌙 台指期夜盤"]
-    assert "台積電Q2淨利大增77%" in values["📰 相關財經新聞"]
-    assert "美股收紅" in values["🤖 今日開盤展望"]
+    description = embed.description
+    assert "**📈 美股收盤**" in description
+    assert "道瓊工業指數" in description
+    assert "**🌙 台指期夜盤**" in description
+    assert "44,831" in description
+    assert "**📰 相關財經新聞**" in description
+    assert "台積電Q2淨利大增77%" in description
+    assert "**🤖 今日開盤展望**" in description
+    assert "美股收紅" in description
 
 
 def test_embed_marks_each_failed_section_independently():
     result = MorningBriefResult()  # 全部預設值 = 全部降級
     embed = morning_brief_cog.build_brief_embed(result)
-    values = {f.name: f.value for f in embed.fields}
-    assert values["📈 美股收盤"].startswith("⚠️")
-    assert values["🌙 台指期夜盤"].startswith("⚠️")
-    assert values["📰 相關財經新聞"].startswith("⚠️")
-    assert values["🤖 今日開盤展望"].startswith("⚠️")
+    assert embed.description.count("⚠️ 該項數據暫時無法取得") == 4
 
 
 def test_embed_partial_failure_only_marks_failed_sections():
@@ -53,19 +53,16 @@ def test_embed_partial_failure_only_marks_failed_sections():
         blurb="測試摘要",
     )
     embed = morning_brief_cog.build_brief_embed(result)
-    values = {f.name: f.value for f in embed.fields}
-    assert not values["📈 美股收盤"].startswith("⚠️")
-    assert values["🌙 台指期夜盤"].startswith("⚠️")
-    assert not values["📰 相關財經新聞"].startswith("⚠️")
+    assert embed.description.count("⚠️ 該項數據暫時無法取得") == 1
 
 
-def test_embed_clamps_oversized_field_to_discord_limit():
+def test_embed_clamps_oversized_description_to_discord_limit():
     # 2026-07-21 生產環境事故：Marketaux 5 則新聞疊起來超過 Discord 單一
-    # 欄位 1024 字元上限，導致 channel.send() 整則被拒絕、早上完全沒推播
+    # Embed 欄位 1024 字元上限，導致 channel.send() 整則被拒絕、早上完全
+    # 沒推播；改用 description（上限 4096）組段落後改用這個上限防呆
     result = MorningBriefResult(
-        news_text="- " + "測試新聞內容" * 200,  # 遠超過 1024 字元
+        news_text="- " + "測試新聞內容" * 900,  # 遠超過 4096 字元
         blurb="測試摘要" * 100,
     )
     embed = morning_brief_cog.build_brief_embed(result)
-    for field in embed.fields:
-        assert len(field.value) <= 1024
+    assert len(embed.description) <= 4096

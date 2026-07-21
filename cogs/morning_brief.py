@@ -26,46 +26,49 @@ logger = logging.getLogger(__name__)
 TITLE = "🌅 晨間簡報｜美股收盤 · 台股夜盤 · 開盤前情報"
 FOOTER_TEXT = "yfinance · Shioaji · Marketaux · 僅供研究參考，非投資建議"
 _UNAVAILABLE = "⚠️ 該項數據暫時無法取得"
-_DISCORD_FIELD_LIMIT = 1024  # Discord Embed 單一欄位上限，超過整則 send() 會被拒絕 (400)
+_DISCORD_DESCRIPTION_LIMIT = 4096  # Embed description 上限；比 field 的 1024 寬裕很多
 
 
-def _clamp(text: str, limit: int = _DISCORD_FIELD_LIMIT) -> str:
+def _clamp(text: str, limit: int = _DISCORD_DESCRIPTION_LIMIT) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 1] + "…"
 
 
 def build_brief_embed(result: morning_brief.MorningBriefResult) -> discord.Embed:
-    embed = discord.Embed(title=TITLE, color=discord.Color.blurple())
+    """四個區塊組成單一 description 段落 (Markdown 粗體當標題)。
 
+    原本用 embed.add_field 分四欄，但單一欄位上限只有 1024 字元，
+    Marketaux 多則新聞疊起來很容易超過，一超過整則 channel.send() 就會被
+    Discord 拒絕 (2026-07-21 生產環境事故)。description 上限 4096，
+    足夠寬裕，改用它組段落實務上不會再被裁切。
+    """
     if result.us_indices:
-        lines = [
+        us_text = "\n".join(
             f"{label}：{result.us_indices[key][0]:,.2f}（{result.us_indices[key][1]:+.2f}%）"
             for key, label in morning_brief.US_LABELS.items()
             if key in result.us_indices
-        ]
-        embed.add_field(name="📈 美股收盤", value=_clamp("\n".join(lines)), inline=False)
-    else:
-        embed.add_field(name="📈 美股收盤", value=_UNAVAILABLE, inline=False)
-
-    if result.txf is not None:
-        embed.add_field(
-            name="🌙 台指期夜盤",
-            value=_clamp(f"收盤 {result.txf.close:,.0f}（{result.txf.change_pct:+.2f}%）"),
-            inline=False,
         )
     else:
-        embed.add_field(name="🌙 台指期夜盤", value=_UNAVAILABLE, inline=False)
+        us_text = _UNAVAILABLE
 
-    embed.add_field(
-        name="📰 相關財經新聞",
-        value=_clamp(result.news_text) if result.news_text else _UNAVAILABLE,
-        inline=False,
+    if result.txf is not None:
+        txf_text = f"收盤 {result.txf.close:,.0f}（{result.txf.change_pct:+.2f}%）"
+    else:
+        txf_text = _UNAVAILABLE
+
+    news_text = result.news_text if result.news_text else _UNAVAILABLE
+    blurb_text = result.blurb if result.blurb else _UNAVAILABLE
+
+    description = (
+        f"**📈 美股收盤**\n{us_text}\n\n"
+        f"**🌙 台指期夜盤**\n{txf_text}\n\n"
+        f"**📰 相關財經新聞**\n{news_text}\n\n"
+        f"**🤖 今日開盤展望**\n{blurb_text}"
     )
-    embed.add_field(
-        name="🤖 今日開盤展望",
-        value=_clamp(result.blurb) if result.blurb else _UNAVAILABLE,
-        inline=False,
+
+    embed = discord.Embed(
+        title=TITLE, description=_clamp(description), color=discord.Color.blurple()
     )
     embed.set_footer(text=FOOTER_TEXT)
     return embed

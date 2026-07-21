@@ -201,13 +201,16 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   **整則訊息完全沒送出**，但 APScheduler 日誌仍顯示 `run_morning_brief`
   「executed successfully」（因為排程本身有跑，例外是被 cog 內的
   per-channel try/except 接住並記錄，只是使用者端什麼都沒收到）。
-  已在 `cogs/morning_brief.py` 加 `_clamp()`，統一在組 Embed 欄位時裁切
-  到 1024 字元以內；`services/morning_brief.py` 組給 Gemini 看的 context
-  維持完整長度不受影響（裁切只發生在顯示層，不影響 AI 摘要品質）。
+  改用 `embed.description`（上限 4096，比單一 field 的 1024 寬裕很多）
+  組合四個區塊，用 Markdown 粗體（`**📈 美股收盤**`）當段落標題，取代原本
+  四個 `add_field`；仍保留 `_clamp()` 防呆裁切到 4096 以內。
+  `services/morning_brief.py` 組給 Gemini 看的 context 維持完整長度不受
+  影響（裁切只發生在顯示層，不影響 AI 摘要品質）。
   **教訓：排程 job「執行成功」不代表使用者真的收到東西**——中間任何一步
   被 try/except 接住的例外都會讓日誌看起來正常、但實際上沒有对外效果；
-  Discord Embed 的欄位長度上限（1024）是使用外部拼接文字組 Embed 時
-  必須主動裁切的邊界，不能假設內容一定夠短**。
+  Discord Embed 單一欄位（`add_field`）上限只有 1024 字元，遠比
+  `description`（4096）緊，**組合多段外部拼接文字時優先用 description
+  而非拆多個 field**，且無論用哪種都要主動裁切，不能假設內容一定夠短**。
 
 ## 12. 文件地圖
 

@@ -129,6 +129,13 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   `night_scan_subs`（夜掃頻道訂閱）。
 - APScheduler（`config.TAIPEI_TZ`）：盤中掃描 cron、13:35 觸發標記重設、15:30 日報、21:00 夜掃；
   `on_ready` 有排程器自我修復檢查。
+- **⚠️ 生產環境部署前必須確認 `DATABASE_URL` 真的指向 Postgres**（2026-07-23
+  事故：Zeabur 上這個環境變數從未設定，bot 一直悄悄跑在 SQLite fallback，
+  資料庫檔案活在容器暫存磁碟；容器重啟/重新部署一次，`night_scan_subs`
+  等表就無聲歸零——訂閱前一天還正常推播，隔天顯示「無訂閱頻道」且無任何
+  錯誤訊息）。驗證方式：看 bot 啟動 log 那行「資料庫初始化完成 (...)」，
+  括號內容是 `sqlite+aiosqlite:///stockbot.db` 就是沒接對；應為
+  `host:port/database` 格式。詳見 `.env.example` 的 `DATABASE_URL` 註解。
 
 ## 9. 安全鐵則
 

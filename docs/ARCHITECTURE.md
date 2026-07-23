@@ -1,7 +1,8 @@
 # StockMaster Bot 架構說明書
 
-最後更新：2026-07-19（涵蓋模組 A–H；本次為全專案效能優化，見
-`docs/handoff/2026-07-19-optimization-handoff.md`）
+最後更新：2026-07-23（涵蓋模組 A–I；含全專案效能優化見
+`docs/handoff/2026-07-19-optimization-handoff.md`、生產環境事故修復見第 11 節、
+資料庫持久化事故見第 8 節）
 
 > 給接手開發者/AI：這份是全局地圖。動工前先讀這份 + 最新的
 > `docs/handoff/`，個別功能的設計決策見 `docs/superpowers/specs/`。
@@ -39,6 +40,7 @@ services/ (引擎層：數據抓取、量化計算、AI prompt)
 | — 即時報價 | `/quote` | quote.py | shioaji_client, market | 交易所級報價，yfinance 備援 |
 | G 自然語言選股 | `/推薦 條件:<白話> 檔數:<1-10>` | recommend.py | nl_screener, gemini_ai | 白話 → 因子 DSL → 篩選 → 決選 N 檔 |
 | H 夜間策略掃描 | `/夜掃*`；排程開盤日 21:00 | night_scan.py | night_screener, tpex, twse, finmind | 法人鎖碼·窒息量築底，上市+上櫃，頻道訂閱推播 |
+| I 晨間簡報 | `/晨報*`；排程開盤日 06:30 | morning_brief.py | morning_brief, us_market, shioaji_client, marketaux, gemini_ai | 美股收盤+台指期夜盤+ADR+財經新聞+AI開盤展望，四區塊獨立降級 |
 | — 功能總覽 | `/help` | help_info.py | — | 靜態指令清單，標注頻道綁定 |
 
 ## 3. 數據源分工（為什麼有四個源）
@@ -47,9 +49,11 @@ services/ (引擎層：數據抓取、量化計算、AI prompt)
 |---|---|---|
 | **TWSE** (`services/twse.py`) | 全市場單日快照：收盤行情 (STOCK_DAY_ALL)、估值 (BWIBBU_ALL)、法人日報 (T86)、外資持股 (MI_QFIIS) | 僅上市；OpenAPI 只有最新日、rwd 接口可帶歷史日期；**Python 3.13 需清 `VERIFY_X509_STRICT` 旗標**（憑證缺 SKI，twse.py 已處理勿動） |
 | **FinMind** (`services/finmind.py`) | 個股級深度數據：歷史日 K、財報 EPS、月營收、股利、新聞、股票池 (TaiwanStockInfo) | **免費版不能全市場快照**（不帶 data_id 回 400，Sponsor 專屬；TaiwanStockInfo 例外）；429/402 指數退避 |
-| **Shioaji** (`services/shioaji_client.py`) | 即時報價 snapshot（批量）、當日 1 分 K（重採樣 5 分） | 同步庫全部 `asyncio.to_thread`；登入單例；**`simulation=True` 固定預設**（金鑰有交易權限，此為安全帶）；**全 codebase 零下單路徑** |
+| **Shioaji** (`services/shioaji_client.py`) | 即時報價 snapshot（批量）、當日 1 分 K（重採樣 5 分）、期貨 snapshot（`fetch_futures_snapshot`，不需期貨戶） | 同步庫全部 `asyncio.to_thread`；登入單例；**`simulation=True` 固定預設**（金鑰有交易權限，此為安全帶）；**全 codebase 零下單路徑**；**套件版本鎖死 `shioaji==1.5.6`**（`>=1.2` 曾讓本機與 Zeabur 解析到不同版本，`login()` 參數不相容，見第 11 節）；`snapshot.ts` 奈秒數已是台灣當地時間，勿再套 `tz=Taipei` 二次轉換（`_snapshot_from` 已處理，同見第 11 節） |
 | **yfinance** (`services/market.py` 備援層) | Shioaji 故障/未設金鑰時的行情 fallback；日 K 歷史 | 有延遲、偶發抓不到 |
 | **TPEx** (`services/tpex.py`) | 上櫃三大法人買賣超日報（模組 H） | www 接口帶西元日期可查歷史日；fields 名稱重複、解析用固定索引（row[10]=外資合計、row[13]=投信）；非交易日 stat=ok 但 data 空 |
+| **yfinance 美股** (`services/us_market.py`) | 美股三大指數＋台積電 ADR 收盤快照（模組 I） | 同步庫走 `asyncio.to_thread`；單一標的失敗只跳過該檔 |
+| **Marketaux** (`services/marketaux.py`) | 財經新聞搜尋＋情緒分數（模組 I，取代 NewsCatcher，見第 11 節） | 同步 REST API（`GET /v1/news/all`，即時回應，非任務制）；按 `symbols`（如 `TSM`）查詢，回傳含 `entities[].sentiment_score`；免費方案 100 次/日，晨報一天只用 1 次；未設金鑰回空值降級 |
 
 `services/market.py` 是行情雙源 facade：**Shioaji 優先 → yfinance 備援**，
 對外函式簽名固定（`fetch_latest_prices` 批量 / `fetch_latest_price` /
@@ -107,6 +111,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 | 個股名稱 | finmind.py `_name_cache` | 進程生命週期 |
 | Shioaji 登入 | shioaji_client.py `_api` 單例 | 呼叫失敗 `_reset()` → 下次自動重登 |
 | 夜掃結果 | night_scan.py `NightScanCog._cache` | `DailyCache` 同 15:30 線；數據源異常（data_date 空）不快取 |
+| 晨報結果 | morning_brief.py `MorningBriefCog._cache` | `DailyCache(boundary=time(0,0))` 只在跨日失效；**不論部分區塊降級皆快取**（避免同一天內反覆重打三個外部數據源） |
 
 ## 7. 錯誤處理慣例
 
@@ -126,9 +131,9 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 
 - SQLAlchemy async；`DATABASE_URL` 未設時 fallback SQLite（本地開發零設定）。
 - 表：`users_config`、`tracked_tickers`（日報追蹤）、`alert_rules`（監控規則，UUID 主鍵）、
-  `night_scan_subs`（夜掃頻道訂閱）。
-- APScheduler（`config.TAIPEI_TZ`）：盤中掃描 cron、13:35 觸發標記重設、15:30 日報、21:00 夜掃；
-  `on_ready` 有排程器自我修復檢查。
+  `night_scan_subs`（夜掃頻道訂閱）、`morning_brief_subs`（晨報頻道訂閱）。
+- APScheduler（`config.TAIPEI_TZ`）：盤中掃描 cron、13:35 觸發標記重設、15:30 日報、21:00 夜掃、
+  06:30 晨報；`on_ready` 有排程器自我修復檢查。
 - **⚠️ 生產環境部署前必須確認 `DATABASE_URL` 真的指向 Postgres**（2026-07-23
   事故：Zeabur 上這個環境變數從未設定，bot 一直悄悄跑在 SQLite fallback，
   資料庫檔案活在容器暫存磁碟；容器重啟/重新部署一次，`night_scan_subs`
@@ -147,7 +152,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 
 ## 10. 測試與開發環境
 
-- pytest（asyncio auto 模式，見 pytest.ini），目前 **115 個測試**；
+- pytest（asyncio auto 模式，見 pytest.ini），目前 **141 個測試**；
   執行：`.venv\Scripts\python.exe -m pytest -q`。
 - 依賴分兩份：`requirements.txt`（production image 用）與
   `requirements-dev.txt`（含 pytest，本地開發裝這份）。
@@ -159,8 +164,74 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 - PowerShell 5.1 沒有 `&&`。
 - 測試慣例：monkeypatch + AsyncMock；模組級快取/單例用 autouse fixture 重置。
 - 部署：Zeabur（Dockerfile 自動偵測），環境變數見 `.env.example`。
+- Windows 本機開發：防毒軟體/應用程式控制原則有時會擋原生套件**首次**
+  import（numpy、shioaji 都踩過，錯誤訊息像 `DLL load failed` 或「應用
+  程式控制原則已封鎖此檔案」）。多半是掃描延遲，重跑一次通常就正常；
+  真的一直失敗才需要排查套件安裝本身。
 
-## 11. 文件地圖
+## 11. 生產環境踩過的坑（依時間序，供未來排查對照）
+
+同一種錯誤徵狀日後很可能再出現在不同功能上，先查這裡再重新從頭排查。
+
+- **2026-07-16｜Gemini 模型下架**：`gemini-2.5-flash`/`-flash-lite` 對新
+  申請的 API 金鑰回 404「不再提供」，`gemini-2.5-pro` 免費配額則是 429。
+  改用 Google 維護的滾動別名 `gemini-flash-latest`（見第 4 節）。
+  **教訓：模型名稱一律用滾動別名，不要釘死版本號**，否則版本下架時
+  整支功能會無預警全滅。
+- **2026-07-16｜Shioaji 時間戳多轉一次時區**：`snapshot.ts` 奈秒數本身
+  就已經是台灣當地時間的數字，用 `datetime.fromtimestamp(ts, tz=Taipei)`
+  會被當成真正的 UTC epoch 又轉一次，多加 8 小時（Discord 上顯示「今天
+  晚上」而非實際的「上午」）。已在 `_snapshot_from` 修正：先以 UTC 解出
+  原始數字組成、再直接標記時區，不做二次位移。**教訓：外部 API 回傳的
+  時間戳型別是 epoch 不代表語意就是 UTC，要拿真實時鐘核對，不能只看
+  型別假設**。
+- **2026-07-17｜Shioaji 套件版本漂移**：`requirements.txt` 原本寫
+  `shioaji>=1.2`（無上限），本機與 Zeabur 各自 `pip install` 的時間點
+  不同，解析到不同版本；Zeabur 上的版本較舊、`Shioaji.login()` 不支援
+  `contracts_timeout` 參數，整批報價因 `TypeError` 全面 fallback
+  yfinance（Shioaji 完全沒真正連線成功，錯誤只安靜寫進 log）。已改鎖死
+  `shioaji==1.5.6`（本機實測過的確切版本）。**教訓：行為會隨版本浮動、
+  且沒有型別檢查、只在執行期才會炸的第三方套件，一律鎖確切版本號，
+  不要用 `>=`**。
+- **2026-07-17｜NewsCatcher 403（Cloudflare 擋 bot UA）→ 換 UA 後仍 403**：
+  `services/newscatcher.py` 原本沿用 codebase 一貫「誠實表明是機器人」
+  的 User-Agent（比照 `twse.py` 的 `StockMasterBot/1.0 (...)` 慣例），
+  被 NewsCatcher CatchAll 前面的 Cloudflare 擋掉回 403；改成瀏覽器樣式
+  UA 後，**本機重測完全正常（同一支未改過的程式碼可重複成功送出任務），
+  但 Zeabur 部署後仍然 403**。同一個 commit、同一組 header，本機過得去、
+  Zeabur 過不去，代表問題根源**不是 UA 內容**，而是 Zeabur 的雲端主機
+  IP 被 Cloudflare 的機器人信譽評分擋下（資料中心 IP 段常見於此類封鎖，
+  跟 header 怎麼寫無關）。已把 `submit_job`/`_get_status`/`fetch_results`
+  的錯誤處理從 `raise_for_status()`（會吞掉回應內容）改成手動檢查狀態碼
+  ＋記錄完整回應內容，往後遇到類似情況至少能看到對方實際回了什麼
+  （而非只有一行 `403 Forbidden`）。**最終解法：整個換掉新聞來源**——
+  改用 Marketaux（`services/marketaux.py`，同步 REST API、免費 100
+  次/日、無需信用卡），同樣的呼叫方式（含誠實 bot UA，完全沒改成瀏覽器
+  樣式），`services/newscatcher.py` 與其測試已刪除。2026-07-21 已在 Zeabur
+  正式排程跑出真實新聞內容，**確認 Zeabur 上完全正常，問題徹底解決**。
+  **教訓：當一個外部服務的網路層問題卡在對方的資安機制上、自己完全
+  無法控制時（IP 信譽、Cloudflare 規則），與其花時間繞過，不如優先評估
+  「換一個做同件事、但架構更簡單/更不容易被擋的服務」——本例中 Marketaux
+  的同步 REST 設計從根本上避開了整個問題，而不是治標**。
+- **2026-07-21｜晨報 Embed 欄位超過 Discord 1024 字元上限，整則推播失效**：
+  Marketaux 換上後新聞抓得到了，但 `build_news_summary` 一次組 5 則新聞
+  （含標題+描述+情緒分數）疊起來常常超過 Discord 單一 Embed 欄位 1024
+  字元上限；一旦超過，`channel.send()` 直接被 Discord 判 400 拒絕，
+  **整則訊息完全沒送出**，但 APScheduler 日誌仍顯示 `run_morning_brief`
+  「executed successfully」（因為排程本身有跑，例外是被 cog 內的
+  per-channel try/except 接住並記錄，只是使用者端什麼都沒收到）。
+  改用 `embed.description`（上限 4096，比單一 field 的 1024 寬裕很多）
+  組合四個區塊，用 Markdown 粗體（`**📈 美股收盤**`）當段落標題，取代原本
+  四個 `add_field`；仍保留 `_clamp()` 防呆裁切到 4096 以內。
+  `services/morning_brief.py` 組給 Gemini 看的 context 維持完整長度不受
+  影響（裁切只發生在顯示層，不影響 AI 摘要品質）。
+  **教訓：排程 job「執行成功」不代表使用者真的收到東西**——中間任何一步
+  被 try/except 接住的例外都會讓日誌看起來正常、但實際上沒有对外效果；
+  Discord Embed 單一欄位（`add_field`）上限只有 1024 字元，遠比
+  `description`（4096）緊，**組合多段外部拼接文字時優先用 description
+  而非拆多個 field**，且無論用哪種都要主動裁切，不能假設內容一定夠短**。
+
+## 12. 文件地圖
 
 ```
 docs/

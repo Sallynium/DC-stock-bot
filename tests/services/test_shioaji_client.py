@@ -105,3 +105,61 @@ async def test_snapshots_resets_api_on_error(monkeypatch):
     result = await shioaji_client.snapshots(["2330"])
     assert result == {}
     assert shioaji_client._api is None
+
+
+async def test_fetch_futures_snapshot_without_keys_returns_none(monkeypatch):
+    monkeypatch.setattr(config, "SHIOAJI_API_KEY", "")
+    monkeypatch.setattr(config, "SHIOAJI_SECRET_KEY", "")
+    assert await shioaji_client.fetch_futures_snapshot() is None
+
+
+async def test_fetch_futures_snapshot_maps_contract_and_snapshot(monkeypatch):
+    raw = SimpleNamespace(
+        code="TXFR1",
+        close=44831.0,
+        change_rate=-1.88,
+        total_volume=12858,
+        high=45450.0,
+        low=44720.0,
+        buy_price=44831.0,
+        sell_price=44836.0,
+        ts=1_784_201_460_000_000_000,
+    )
+
+    class FakeAPI:
+        class Contracts:
+            class Futures:
+                TXF = {"TXFR1": SimpleNamespace(code="TXFR1")}
+
+            Futures = Futures()
+
+        @staticmethod
+        def snapshots(contracts):
+            return [raw]
+
+    monkeypatch.setattr(config, "SHIOAJI_API_KEY", "k")
+    monkeypatch.setattr(config, "SHIOAJI_SECRET_KEY", "s")
+    monkeypatch.setattr(shioaji_client, "_api", FakeAPI())
+
+    snap = await shioaji_client.fetch_futures_snapshot()
+    assert snap is not None
+    assert snap.ticker == "TXFR1"
+    assert snap.close == 44831.0
+    assert snap.change_pct == -1.88
+
+
+async def test_fetch_futures_snapshot_resets_api_on_error(monkeypatch):
+    class BoomAPI:
+        class Contracts:
+            class Futures:
+                def __getitem__(self, key):
+                    raise RuntimeError("connection lost")
+
+            Futures = Futures()
+
+    monkeypatch.setattr(config, "SHIOAJI_API_KEY", "k")
+    monkeypatch.setattr(config, "SHIOAJI_SECRET_KEY", "s")
+    monkeypatch.setattr(shioaji_client, "_api", BoomAPI())
+    result = await shioaji_client.fetch_futures_snapshot()
+    assert result is None
+    assert shioaji_client._api is None

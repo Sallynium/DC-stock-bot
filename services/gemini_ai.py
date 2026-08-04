@@ -5,10 +5,12 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 import config
@@ -17,6 +19,20 @@ from services.nl_screener import FACTORS
 logger = logging.getLogger(__name__)
 
 _client: genai.Client | None = None
+
+# 對外 API 全部帶指數退避 (見 ARCHITECTURE.md 第 7 節慣例)：
+# Gemini 5xx 一律視為暫時性尖峰；4xx 只有 429 (配額/流量突發限流) 視為暫時性，
+# 其餘 4xx (如模型名稱錯誤) 重試也沒用，直接放棄。
+GEMINI_MAX_RETRIES = 3
+GEMINI_BASE_BACKOFF_SECONDS = 2.0
+
+
+def _is_transient_gemini_error(exc: Exception) -> bool:
+    if isinstance(exc, genai_errors.ServerError):
+        return True
+    if isinstance(exc, genai_errors.ClientError):
+        return getattr(exc, "code", None) == 429
+    return False
 
 NO_NEWS_FALLBACK = (
     "當前無重大外部新聞事件，請純粹基於量價特徵與籌碼集中度進行數理解析。"
@@ -166,21 +182,30 @@ async def _generate(
     """共用的 Gemini 請求外殼：三個分析入口只差 model/prompt/錯誤文案。
 
     失敗一律回傳 ⚠️ 開頭訊息 (呼叫端以此判斷「不快取、可重試」)。
+    5xx/429 等暫時性錯誤會指數退避重試，其餘錯誤直接放棄。
     """
-    try:
-        response = await _get_client().aio.models.generate_content(
-            model=model,
-            contents=context,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                temperature=0.4,
-            ),
-        )
-        text = (response.text or "").strip()
-        return text or "⚠️ Gemini 回傳空白內容，請稍後再試。"
-    except Exception:
-        logger.exception("%s 呼叫失敗", log_label)
-        return fail_message
+    for attempt in range(GEMINI_MAX_RETRIES):
+        try:
+            response = await _get_client().aio.models.generate_content(
+                model=model,
+                contents=context,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.4,
+                ),
+            )
+            text = (response.text or "").strip()
+            return text or "⚠️ Gemini 回傳空白內容，請稍後再試。"
+        except Exception as exc:
+            if _is_transient_gemini_error(exc) and attempt < GEMINI_MAX_RETRIES - 1:
+                sleep_for = GEMINI_BASE_BACKOFF_SECONDS * (2**attempt)
+                logger.warning(
+                    "%s 暫時性錯誤 (%s)，%.1fs 後重試", log_label, exc, sleep_for
+                )
+                await asyncio.sleep(sleep_for)
+                continue
+            logger.exception("%s 呼叫失敗", log_label)
+            return fail_message
 
 
 async def analyze(kind: str, context: str) -> str:
@@ -224,25 +249,34 @@ async def translate_screen_query(text: str) -> dict | None:
 
     structured output：response_schema 的因子 enum 鎖死白名單，
     Gemini 無法產出白名單以外的因子；用 flash 級即可 (schema 已強約束)。
+    5xx/429 等暫時性錯誤會指數退避重試，其餘錯誤直接放棄。
     """
-    try:
-        response = await _get_client().aio.models.generate_content(
-            model=config.GEMINI_MODEL,
-            contents=text,
-            config=types.GenerateContentConfig(
-                system_instruction=_translation_system_prompt(),
-                temperature=0.0,
-                response_mime_type="application/json",
-                response_schema=_screen_query_schema(),
-            ),
-        )
-        raw = json.loads(response.text or "")
-        # 記錄「原文 → DSL」供 prompt 調校：翻歪的句子撈出來就是新的 few-shot 素材
-        logger.info("選股條件翻譯：%r → %s", text, json.dumps(raw, ensure_ascii=False))
-        return raw
-    except Exception:
-        logger.exception("Gemini 選股條件翻譯失敗 (原文：%r)", text)
-        return None
+    for attempt in range(GEMINI_MAX_RETRIES):
+        try:
+            response = await _get_client().aio.models.generate_content(
+                model=config.GEMINI_MODEL,
+                contents=text,
+                config=types.GenerateContentConfig(
+                    system_instruction=_translation_system_prompt(),
+                    temperature=0.0,
+                    response_mime_type="application/json",
+                    response_schema=_screen_query_schema(),
+                ),
+            )
+            raw = json.loads(response.text or "")
+            # 記錄「原文 → DSL」供 prompt 調校：翻歪的句子撈出來就是新的 few-shot 素材
+            logger.info("選股條件翻譯：%r → %s", text, json.dumps(raw, ensure_ascii=False))
+            return raw
+        except Exception as exc:
+            if _is_transient_gemini_error(exc) and attempt < GEMINI_MAX_RETRIES - 1:
+                sleep_for = GEMINI_BASE_BACKOFF_SECONDS * (2**attempt)
+                logger.warning(
+                    "Gemini 選股條件翻譯暫時性錯誤 (%s)，%.1fs 後重試", exc, sleep_for
+                )
+                await asyncio.sleep(sleep_for)
+                continue
+            logger.exception("Gemini 選股條件翻譯失敗 (原文：%r)", text)
+            return None
 
 
 async def analyze_theme(context: str) -> str:

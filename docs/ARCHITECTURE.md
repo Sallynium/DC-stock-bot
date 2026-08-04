@@ -137,7 +137,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 
 ## 10. 測試與開發環境
 
-- pytest（asyncio auto 模式，見 pytest.ini），目前 **142 個測試**；
+- pytest（asyncio auto 模式，見 pytest.ini），目前 **147 個測試**；
   執行：`.venv\Scripts\python.exe -m pytest -q`。
 - **一律用 `.venv\Scripts\python.exe`**：PATH 上裸的 `python`（D:\Python36，
   實為 3.13.2）沒裝依賴。
@@ -211,6 +211,18 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   Discord Embed 單一欄位（`add_field`）上限只有 1024 字元，遠比
   `description`（4096）緊，**組合多段外部拼接文字時優先用 description
   而非拆多個 field**，且無論用哪種都要主動裁切，不能假設內容一定夠短**。
+- **2026-08-04｜Gemini 503 UNAVAILABLE（暫時性流量尖峰）沒有重試，晨報
+  AI 摘要區塊整個降級**：`services/gemini_ai.py` 的 `_generate()` 與
+  `translate_screen_query()` 原本都是單試一次，任何例外（含 Google 自己
+  標註「temporary，please try again later」的 503）直接放棄回傳 `⚠️`。
+  已補上指數退避重試（`GEMINI_MAX_RETRIES=3`、`GEMINI_BASE_BACKOFF_SECONDS=2.0`），
+  規則沿用專案既有慣例（「FinMind 4xx（429 除外）不重試」同一套邏輯）：
+  5xx 一律視為暫時性重試，4xx 只有 429（配額/流量突發限流）重試，其餘
+  4xx（如模型名稱打錯）重試也沒用、直接放棄。**教訓：`services/gemini_ai.py`
+  是全 codebase 唯一沒有套用「對外 API 全部帶指數退避」慣例的外部服務
+  客戶端**（`twse.py`/`newscatcher.py` 當初都有，Gemini 因為是 SDK 呼叫
+  而非手刻 HTTP 請求，容易被忽略同一條慣例也適用）——新增外部服務時，
+  不管是手刻 aiohttp 還是官方 SDK，都要問一次「暫時性錯誤要不要重試」。
 
 ## 12. 文件地圖
 

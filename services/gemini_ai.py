@@ -34,6 +34,7 @@ def _is_transient_gemini_error(exc: Exception) -> bool:
         return getattr(exc, "code", None) == 429
     return False
 
+
 NO_NEWS_FALLBACK = (
     "當前無重大外部新聞事件，請純粹基於量價特徵與籌碼集中度進行數理解析。"
 )

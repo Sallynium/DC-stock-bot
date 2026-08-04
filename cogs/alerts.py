@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 
@@ -31,6 +32,10 @@ CONDITION_LABELS = {
     "KD_GOLDEN_CROSS": "KD 黃金交叉",
     "BREAK_DOWN_MA": "跌破均線",
 }
+
+# 逐檔掃描的併發閘門：KD 規則每檔要抓盤中 + 日 K 兩份數據，
+# 串行掃描在監控股一多時會吃掉整個 5 分鐘排程窗口
+SCAN_CONCURRENCY = 5
 
 
 async def ensure_user(session, guild_id: int, user_id: int) -> None:
@@ -207,11 +212,17 @@ class AlertsCog(commands.Cog):
         # 一次批量抓全部監控股的即時價 (Shioaji snapshot 一個 API 呼叫)
         prices = await market.fetch_latest_prices(list(by_ticker))
 
-        for ticker, ticker_rules in by_ticker.items():
-            try:
-                await self._scan_ticker(ticker, ticker_rules, prices.get(ticker))
-            except Exception:
-                logger.exception("掃描 %s 時發生未捕獲異常", ticker)
+        sem = asyncio.Semaphore(SCAN_CONCURRENCY)
+
+        async def scan_one(ticker: str, ticker_rules: list[AlertRule]) -> None:
+            async with sem:
+                try:
+                    await self._scan_ticker(ticker, ticker_rules, prices.get(ticker))
+                except Exception:
+                    # 單檔失敗只捨棄該檔，不拖垮整輪掃描 (與批量檢查慣例一致)
+                    logger.exception("掃描 %s 時發生未捕獲異常", ticker)
+
+        await asyncio.gather(*(scan_one(t, r) for t, r in by_ticker.items()))
 
     async def _scan_ticker(
         self, ticker: str, rules: list[AlertRule], snapshot_price: float | None

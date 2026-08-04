@@ -1,6 +1,8 @@
 # StockMaster Bot 架構說明書
 
-最後更新：2026-07-17（涵蓋模組 A–I + 生產環境事故修復）
+最後更新：2026-07-23（涵蓋模組 A–I；含全專案效能優化見
+`docs/handoff/2026-07-19-optimization-handoff.md`、生產環境事故修復見第 11 節、
+資料庫持久化事故見第 8 節）
 
 > 給接手開發者/AI：這份是全局地圖。動工前先讀這份 + 最新的
 > `docs/handoff/`，個別功能的設計決策見 `docs/superpowers/specs/`。
@@ -117,7 +119,13 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   「數據源異常」而非「今日無標的」——把故障包裝成紀律性空手會誤導交易決策。
 - 個股級批量檢查一律 `gather(return_exceptions=True)`：單檔失敗捨棄該檔，不拖垮整批。
 - cog 載入與 app command 有全域錯誤隔離（bot.py）。
-- 對外 API 全部帶指數退避；FinMind 4xx（429 除外）不重試。
+- 對外 API 全部帶指數退避；FinMind 4xx（402/429 除外）不重試；
+  **最後一次重試失敗後不再退避 sleep**（沒有下一次了，多睡只是拖慢失敗回報）。
+- **HTTP 層共用 session**：twse.py 與 finmind.py 各持一個模組級
+  `aiohttp.ClientSession` 單例（lazy 建立、`bot.close()` 時釋放），
+  不要改回每請求新建 session——連線池與 TLS 握手成本差很多。
+  測試 mock `ClientSession` 時記得比照 test_finmind.py 用 autouse fixture
+  重置 `_session` 單例。
 
 ## 8. 資料庫與排程
 
@@ -126,6 +134,13 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   `night_scan_subs`（夜掃頻道訂閱）、`morning_brief_subs`（晨報頻道訂閱）。
 - APScheduler（`config.TAIPEI_TZ`）：盤中掃描 cron、13:35 觸發標記重設、15:30 日報、21:00 夜掃、
   06:30 晨報；`on_ready` 有排程器自我修復檢查。
+- **⚠️ 生產環境部署前必須確認 `DATABASE_URL` 真的指向 Postgres**（2026-07-23
+  事故：Zeabur 上這個環境變數從未設定，bot 一直悄悄跑在 SQLite fallback，
+  資料庫檔案活在容器暫存磁碟；容器重啟/重新部署一次，`night_scan_subs`
+  等表就無聲歸零——訂閱前一天還正常推播，隔天顯示「無訂閱頻道」且無任何
+  錯誤訊息）。驗證方式：看 bot 啟動 log 那行「資料庫初始化完成 (...)」，
+  括號內容是 `sqlite+aiosqlite:///stockbot.db` 就是沒接對；應為
+  `host:port/database` 格式。詳見 `.env.example` 的 `DATABASE_URL` 註解。
 
 ## 9. 安全鐵則
 
@@ -139,6 +154,10 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 
 - pytest（asyncio auto 模式，見 pytest.ini），目前 **147 個測試**；
   執行：`.venv\Scripts\python.exe -m pytest -q`。
+- 依賴分兩份：`requirements.txt`（production image 用）與
+  `requirements-dev.txt`（含 pytest，本地開發裝這份）。
+- `.dockerignore` 已排除 `.venv`/`.git`/`tests`/`docs` 等，
+  勿刪——`COPY . .` 沒有它會把數百 MB 塞進 image。
 - **一律用 `.venv\Scripts\python.exe`**：PATH 上裸的 `python`（D:\Python36，
   實為 3.13.2）沒裝依賴。
 - Windows 主控台 cp950：印中文的腳本先 `$env:PYTHONIOENCODING='utf-8'`。

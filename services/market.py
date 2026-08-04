@@ -64,10 +64,11 @@ async def fetch_latest_prices(tickers: list[str]) -> dict[str, float]:
     missing = [t for t in tickers if t not in prices]
     if missing:
         logger.info("Shioaji 缺 %d 檔報價，fallback yfinance: %s", len(missing), missing)
-    for ticker in missing:
-        price = await _yf_latest_price(ticker)
-        if price is not None:
-            prices[ticker] = price
+        # _yf_latest_price 內部已吞例外回 None，可安心並發
+        results = await asyncio.gather(*(_yf_latest_price(t) for t in missing))
+        for ticker, price in zip(missing, results):
+            if price is not None:
+                prices[ticker] = price
     return prices
 
 

@@ -1,11 +1,21 @@
 import asyncio
 from unittest.mock import AsyncMock
 
+import pytest
+
 from services import finmind
+
+
+@pytest.fixture(autouse=True)
+def _fresh_http_session(monkeypatch):
+    # 模組級共用 session 單例會跨測試殘留 (拿到上一個測試的 mock)，逐測試重置
+    monkeypatch.setattr(finmind, "_session", None)
 
 
 class _TimeoutClientSession:
     """模擬 aiohttp 總逾時：session.get 一被呼叫就拋 asyncio.TimeoutError。"""
+
+    closed = False
 
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -44,6 +54,8 @@ class _FakeGetCM:
 
 def _session_with_status(status: int, captured_params: dict | None = None):
     class _Session:
+        closed = False
+
         def __init__(self, *args, **kwargs) -> None:
             pass
 
@@ -71,7 +83,8 @@ async def test_request_retries_on_402_quota_exhaustion(monkeypatch):
     df = await finmind.fetch_daily_price("2330", days=10)
 
     assert df.empty
-    assert sleep_mock.await_count == finmind.MAX_RETRIES  # 走完退避重試，非立即放棄
+    # 走完退避重試，非立即放棄；最後一次失敗後不再退避 (沒有下一次了)
+    assert sleep_mock.await_count == finmind.MAX_RETRIES - 1
 
 
 async def test_request_keeps_empty_data_id_out_of_market_wide_semantics(monkeypatch):

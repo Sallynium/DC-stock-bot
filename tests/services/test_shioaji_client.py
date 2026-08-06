@@ -148,7 +148,12 @@ async def test_fetch_futures_snapshot_maps_contract_and_snapshot(monkeypatch):
     assert snap.change_pct == -1.88
 
 
-async def test_fetch_futures_snapshot_resets_api_on_error(monkeypatch):
+async def test_fetch_futures_snapshot_resets_and_retries_once_on_error(monkeypatch):
+    # 2026-08-06 生產環境事故：晨報 06:30 排程是當日第一次呼叫 Shioaji，
+    # 距離上次登入太久，快取的 session token 在伺服器端過期
+    # (shioaji.TokenError: 401 Token is expired)；一般指令/盤中掃描失敗了
+    # 很快會自然重試，但晨報一天只跑一次，失敗要等到隔天，故重置後立即
+    # 重試一次，不留到下次呼叫才復原。
     class BoomAPI:
         class Contracts:
             class Futures:
@@ -157,9 +162,57 @@ async def test_fetch_futures_snapshot_resets_api_on_error(monkeypatch):
 
             Futures = Futures()
 
-    monkeypatch.setattr(config, "SHIOAJI_API_KEY", "k")
-    monkeypatch.setattr(config, "SHIOAJI_SECRET_KEY", "s")
+    get_api_mock = AsyncMock(return_value=BoomAPI())
+    monkeypatch.setattr(shioaji_client, "_get_api", get_api_mock)
     monkeypatch.setattr(shioaji_client, "_api", BoomAPI())
+
     result = await shioaji_client.fetch_futures_snapshot()
+
     assert result is None
-    assert shioaji_client._api is None
+    assert shioaji_client._api is None  # _reset() 有真的執行
+    assert get_api_mock.await_count == 2  # 失敗一次後有重試一次
+
+
+async def test_fetch_futures_snapshot_retries_once_after_token_expiry_then_succeeds(monkeypatch):
+    raw = SimpleNamespace(
+        code="TXFR1",
+        close=44013.0,
+        change_rate=-1.18,
+        total_volume=24866,
+        high=44328.0,
+        low=43843.0,
+        buy_price=44009.0,
+        sell_price=44015.0,
+        ts=1_784_201_460_000_000_000,
+    )
+
+    class BoomAPI:
+        class Contracts:
+            class Futures:
+                TXF = {"TXFR1": SimpleNamespace(code="TXFR1")}
+
+            Futures = Futures()
+
+        @staticmethod
+        def snapshots(contracts):
+            raise RuntimeError("shioaji.TokenError: StatusCode: 401, Detail: Token is expired")
+
+    class FreshAPI:
+        class Contracts:
+            class Futures:
+                TXF = {"TXFR1": SimpleNamespace(code="TXFR1")}
+
+            Futures = Futures()
+
+        @staticmethod
+        def snapshots(contracts):
+            return [raw]
+
+    get_api_mock = AsyncMock(side_effect=[BoomAPI(), FreshAPI()])
+    monkeypatch.setattr(shioaji_client, "_get_api", get_api_mock)
+
+    snap = await shioaji_client.fetch_futures_snapshot()
+
+    assert snap is not None
+    assert snap.close == 44013.0
+    assert get_api_mock.await_count == 2

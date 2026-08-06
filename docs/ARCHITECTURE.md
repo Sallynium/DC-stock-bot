@@ -152,7 +152,7 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 
 ## 10. 測試與開發環境
 
-- pytest（asyncio auto 模式，見 pytest.ini），目前 **147 個測試**；
+- pytest（asyncio auto 模式，見 pytest.ini），目前 **148 個測試**；
   執行：`.venv\Scripts\python.exe -m pytest -q`。
 - 依賴分兩份：`requirements.txt`（production image 用）與
   `requirements-dev.txt`（含 pytest，本地開發裝這份）。
@@ -242,6 +242,24 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   客戶端**（`twse.py`/`newscatcher.py` 當初都有，Gemini 因為是 SDK 呼叫
   而非手刻 HTTP 請求，容易被忽略同一條慣例也適用）——新增外部服務時，
   不管是手刻 aiohttp 還是官方 SDK，都要問一次「暫時性錯誤要不要重試」。
+- **2026-08-06｜Shioaji session token 過期，晨報台指期夜盤區塊降級**：
+  `fetch_futures_snapshot` 在晨報 06:30 排程失敗，log 只寫「重置連線」，
+  一開始**誤判**成夜盤（15:00–05:00）已收盤、日盤（08:45）未開盤的
+  06:30 空窗期問題——這個假設錯了，實際 traceback 是
+  `shioaji.TokenError: StatusCode: 401, Detail: Token is expired`。
+  真正根因：`_api` 是模組級單例，登入一次後永久快取，只有呼叫失敗時
+  才 `_reset()`（下次呼叫才重新登入）；晨報 06:30 是當日第一次呼叫
+  Shioaji，距離上次登入太久，session token 在伺服器端過期。`/quote`、
+  盤中掃描（每 5 分）等高頻呼叫端遇到同樣情況很快會自然重試，但晨報
+  一天只跑一次，失敗了要等隔天才自動復原。已在 `fetch_futures_snapshot`
+  加「失敗就重置並立即重試一次」，只加在這個函式（其餘 `snapshots()`/
+  `kbars_5m()` 呼叫頻率高、失敗成本低，維持原本「留給下次呼叫重試」的
+  設計，沒有一併加重試）。**教訓：① 對日誌訊息的猜測要用 traceback
+  驗證，不能只憑「發生時間點看起來像什麼」就下結論**（一開始的夜盤
+  空窗期假設看似合理，實際上完全不是同一回事）；**② 重試要不要加，
+  取決於「這個呼叫端多快會有下一次自然重試機會」，不是每個外部服務
+  呼叫都要無腦加重試**——一天一次的排程跟每 5 分鐘一次的排程，同一種
+  失敗的實際代價差很多。
 
 ## 12. 文件地圖
 

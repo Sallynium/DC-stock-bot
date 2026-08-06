@@ -169,27 +169,37 @@ async def fetch_futures_snapshot(code: str = "TXFR1") -> Snapshot | None:
 
     僅供讀取報價，不需要期貨交易帳戶 (futopt_account)；
     實測 (2026-07-16) 純查報價在沒有期貨戶的帳號上依然可用。
+
+    失敗後立即重置並重試一次 (2026-08-06 生產環境事故：晨報 06:30 排程
+    是當日第一次呼叫 Shioaji，距離上次登入太久，快取的 session token
+    在伺服器端過期 401；`/quote`、盤中掃描等高頻呼叫端失敗了很快會自然
+    重試，但晨報一天只跑一次，失敗要等到隔天才會自動復原，故在這裡加一次
+    即時重試，其餘呼叫端維持原本「失敗留給下次呼叫重試」的設計)。
     """
-    api = await _get_api()
-    if api is None:
-        return None
-
-    def _fetch() -> Snapshot | None:
-        contract = api.Contracts.Futures.TXF[code]
-        if contract is None:
-            logger.warning("Shioaji 查無期貨 contract: %s", code)
+    for attempt in range(2):
+        api = await _get_api()
+        if api is None:
             return None
-        raws = api.snapshots([contract])
-        if not raws:
-            return None
-        return _snapshot_from(raws[0], code)
 
-    try:
-        return await asyncio.to_thread(_fetch)
-    except Exception:
-        logger.exception("Shioaji 期貨 snapshot 失敗 (%s)，重置連線", code)
-        _reset()
-        return None
+        def _fetch() -> Snapshot | None:
+            contract = api.Contracts.Futures.TXF[code]
+            if contract is None:
+                logger.warning("Shioaji 查無期貨 contract: %s", code)
+                return None
+            raws = api.snapshots([contract])
+            if not raws:
+                return None
+            return _snapshot_from(raws[0], code)
+
+        try:
+            return await asyncio.to_thread(_fetch)
+        except Exception:
+            logger.exception("Shioaji 期貨 snapshot 失敗 (%s)，重置連線", code)
+            _reset()
+            if attempt == 0:
+                continue
+            return None
+    return None
 
 
 async def kbars_5m(ticker: str) -> pd.DataFrame:

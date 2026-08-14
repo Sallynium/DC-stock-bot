@@ -22,28 +22,44 @@ from services.dailycache import DailyCache
 
 logger = logging.getLogger(__name__)
 
-TITLE = "🌙 夜間策略掃描｜法人鎖碼·窒息量築底"
+TITLE = "🌙 夜間策略掃描｜小資族法人潛伏"
 RULE_TEXT = (
-    "投信連 3 買或外資連 2 買 ＋ 月營收 YoY>20% 且 MoM>0 ＋ "
-    "MACD 綠柱收斂 ＋ KD 低檔金叉 ＋ 窒息量縮"
+    f"流動性≥{night_screener.MIN_TURNOVER / 1e8:.1f}億 ＋ 法人偏多 ＋ "
+    f"月營收 YoY>{night_screener.REV_YOY_GATE:.0f}% ＋ 站上月線 ＋ "
+    "技術面三選二｜滿分 100 分評分排名"
 )
 FOOTER_TEXT = "上市＋上櫃 · 純量化篩選 · 僅供研究參考，非投資建議"
+
+# Discord embed 全體上限 6000 字元，每檔約 350 字元；留足描述與頁尾餘裕
+DISPLAY_CAP = 10
 
 
 def _funnel_text(result: night_screener.NightScanResult) -> str:
     text = (
-        f"法人連買初篩 **{result.streak_passed}** 檔 → "
+        f"流動性護欄 **{result.liquid_passed}** 檔 → "
+        f"法人偏多 **{result.inst_passed}** 檔 → "
         f"深度驗證 **{result.deep_checked}** 檔 → "
         f"營收關通過 **{result.revenue_passed}** 檔 → "
-        f"全條件通過 **{len(result.candidates)}** 檔"
+        f"達關注門檻 **{len(result.candidates)}** 檔"
         f"（數據基準日 {result.data_date}）"
     )
-    beyond = result.streak_passed - result.deep_checked
+    beyond = result.inst_passed - result.deep_checked
     if beyond > 0:
-        text += f"\n⚙️ 另有 {beyond} 檔連買標的未進入深度驗證（FinMind 免費額度上限）"
+        text += f"\n⚙️ 另有 {beyond} 檔法人偏多標的未進入深度驗證（FinMind 免費額度上限）"
     if result.skipped_mismatch:
         text += f"\n⚙️ {result.skipped_mismatch} 檔因數據日期不一致跳過"
     return text
+
+
+def _add_candidates(
+    embed: discord.Embed, cands: list[night_screener.NightCandidate]
+) -> None:
+    for c in cands[:DISPLAY_CAP]:
+        embed.add_field(
+            name=f"{c.score:.0f} 分｜{c.ticker} {c.name}（{c.market}·{c.industry}）",
+            value="\n".join(c.facts)[:1024],  # Discord 單一 field 上限
+            inline=False,
+        )
 
 
 def build_scan_embed(result: night_screener.NightScanResult) -> discord.Embed:
@@ -62,23 +78,38 @@ def build_scan_embed(result: night_screener.NightScanResult) -> discord.Embed:
 
     funnel = _funnel_text(result)
     if not result.candidates:
+        # 未達門檻不硬湊推薦：照實說沒有，但把最接近的列出來供自行研究，
+        # 否則「每天都給 N 檔」會讓分數失去意義、養成每天都該買的習慣
+        note = f"今日無達 {night_screener.SCORE_GATE:.0f} 分關注門檻的標的。"
+        if result.near_misses:
+            note += (
+                f"\n以下為當日最高分的 {len(result.near_misses)} 檔"
+                f"（最高 {result.near_misses[0].score:.0f} 分，**未達門檻、非推薦**），"
+                "僅供了解今天盤面接近的樣貌。"
+            )
         embed = discord.Embed(
             title=TITLE,
-            description=f"（{RULE_TEXT}）\n\n今日無符合全部條件的標的。\n\n{funnel}",
+            description=f"（{RULE_TEXT}）\n\n{note}\n\n{funnel}",
             color=discord.Color.dark_grey(),
         )
+        _add_candidates(embed, result.near_misses)
         embed.set_footer(text=FOOTER_TEXT)
         return embed
 
+    strong = sum(1 for c in result.candidates if c.score >= night_screener.SCORE_STRONG)
+    head = f"共 **{len(result.candidates)}** 檔達關注門檻"
+    if strong:
+        head += f"，其中 **{strong}** 檔達 {night_screener.SCORE_STRONG:.0f} 分強烈關注"
     embed = discord.Embed(
         title=TITLE,
-        description=f"（{RULE_TEXT}）\n\n{funnel}",
+        description=f"（{RULE_TEXT}）\n\n{head}\n\n{funnel}",
         color=discord.Color.purple(),
     )
-    for c in result.candidates[:25]:  # Discord Embed field 上限 25
+    _add_candidates(embed, result.candidates)
+    if len(result.candidates) > DISPLAY_CAP:
         embed.add_field(
-            name=f"{c.ticker} {c.name}（{c.market}·{c.industry}）",
-            value="\n".join(c.facts),
+            name="⋯",
+            value=f"另有 {len(result.candidates) - DISPLAY_CAP} 檔達門檻未列出（版面上限）",
             inline=False,
         )
     embed.set_footer(text=FOOTER_TEXT)

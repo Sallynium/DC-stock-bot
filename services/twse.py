@@ -135,7 +135,8 @@ async def fetch_per_snapshot() -> pd.DataFrame:
 async def fetch_stock_day_all() -> pd.DataFrame:
     """全市場最新交易日收盤行情快照 (STOCK_DAY_ALL，帶當日快取)。
 
-    回傳欄位：stock_id / name / close / change_pct / volume / date (ISO)。
+    回傳欄位：stock_id / name / close / change_pct / volume / turnover / date (ISO)。
+    turnover 為成交金額 (元)，供夜掃在零 FinMind 消耗下做流動性護欄。
 
     注意：此 OpenAPI 端點固定回傳「最新一個交易日」，不支援 date 參數查詢
     歷史快照（實測帶入歷史日期查詢仍回傳最新資料，參數被忽略）。因此無法
@@ -164,6 +165,7 @@ async def fetch_stock_day_all() -> pd.DataFrame:
                 "close": close,
                 "change_pct": change_pct,
                 "volume": volume,
+                "turnover": _to_num(item.get("TradeValue")) or 0.0,
                 "date": _roc_to_iso(str(item.get("Date", ""))),
             }
         )

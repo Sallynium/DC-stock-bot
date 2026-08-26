@@ -1,6 +1,6 @@
 # StockMaster Bot 架構說明書
 
-最後更新：2026-08-13（涵蓋模組 A–I；含全專案效能優化見
+最後更新：2026-08-26（涵蓋模組 A–I；含全專案效能優化見
 `docs/handoff/2026-07-19-optimization-handoff.md`、生產環境事故修復見第 11 節、
 資料庫持久化事故見第 8 節、模組 H 夜掃改版見第 12 節）
 
@@ -260,6 +260,33 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
   取決於「這個呼叫端多快會有下一次自然重試機會」，不是每個外部服務
   呼叫都要無腦加重試**——一天一次的排程跟每 5 分鐘一次的排程，同一種
   失敗的實際代價差很多。
+- **2026-08-26｜Gemini `generate_content` 沒有逾時，掛住不回應導致
+  Discord webhook token 過期，使用者什麼都收不到**：`/rank_*` 排行榜的
+  「🤖 Gemini 資金流向解析」按鈕，實測單次呼叫從發出到最終報錯掛了
+  **15 分鐘**（`AFC is enabled` 記到下一個重試警告之間隔了 11 分鐘，
+  第二次重試又掛了近 4 分鐘）；503 UNAVAILABLE 這次不是像 08-04 那次
+  快速回應，而是請求整個懸著不回應。既有的指數退避重試邏輯本身沒問題，
+  但因為每次嘗試沒有逾時上限，重試迴圈的總耗時可以無上限累加——而
+  Discord 的 interaction webhook token 從互動建立起**固定 15 分鐘後失效**
+  （平台硬限制，非我方可調），一旦重試迴圈拖過這個視窗，
+  `interaction.followup.send()` 最終才發現 token 已過期，丟出
+  `discord.errors.HTTPException: 401 Unauthorized (error code: 50027):
+  Invalid Webhook Token`，被 `discord.ui.view` 的例外處理吞掉只寫進
+  log（`Ignoring exception in view ...`），使用者端的按鈕永遠停在
+  「思考中」、什麼訊息都不會出現。已在 `services/gemini_ai.py` 用
+  `asyncio.wait_for(..., timeout=GEMINI_TIMEOUT_SECONDS)`（60 秒）包住
+  `generate_content` 呼叫，逾時視為暫時性錯誤、走既有退避重試同一條路；
+  最差情況（3 次嘗試皆逾時 + 2 次退避）壓在約 3 分鐘內，對 15 分鐘視窗
+  留足安全邊際。`_generate()`（`analyze`/`pick_top`/`analyze_theme`/
+  `morning_brief` 共用）與 `translate_screen_query()`（獨立重試迴圈，
+  未共用 `_generate`）兩處都要修，兩者是全 codebase 僅有的兩個直接呼叫
+  `generate_content` 的地方。**教訓：外部 API 的「暫時性錯誤」不能只
+  防「快速回錯誤碼」，也要防「掛住不回應」——沒有逾時的重試迴圈在
+  對方掛住時等同於沒有上限；只要呼叫端活在一個有時效性視窗裡（本例是
+  Discord 15 分鐘 webhook token，但排程 job 的合理執行時間、使用者能
+  接受的等待時間都是同一類約束），重試邏輯的「最差情況總耗時」必須
+  算得出來、且要小於那個視窗，否則重試次數/退避秒數設得再合理也可能
+  被單次掛住直接打穿**。
 
 ## 12. 模組 H 夜掃改版（2026-08-13）：從「五關全過」到「評分排名」
 

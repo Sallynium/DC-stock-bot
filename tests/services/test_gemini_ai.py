@@ -1,8 +1,19 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from google.genai import errors as genai_errors
 
 from services import gemini_ai
+
+
+async def _hang_forever(*args, **kwargs):
+    """模擬 2026-08-26 生產環境事故：generate_content 掛住不回應 (非快速報錯)。
+
+    await 一個永不 resolve 的 Future，讓 asyncio.wait_for 的逾時機制
+    透過取消該 Task 來中止它 —— 不依賴 asyncio.sleep，因此不受其他測試
+    monkeypatch gemini_ai.asyncio.sleep (加速退避等待) 影響。
+    """
+    await asyncio.Future()
 
 
 def _server_error(message="high demand"):
@@ -145,6 +156,70 @@ async def test_translate_screen_query_returns_none_after_max_retries(monkeypatch
     monkeypatch.setattr(gemini_ai.asyncio, "sleep", AsyncMock())
     fake_client = MagicMock()
     fake_client.aio.models.generate_content = AsyncMock(side_effect=_server_error())
+
+    with patch.object(gemini_ai, "_get_client", return_value=fake_client):
+        result = await gemini_ai.translate_screen_query("便宜的股票")
+
+    assert result is None
+    assert fake_client.aio.models.generate_content.await_count == gemini_ai.GEMINI_MAX_RETRIES
+
+
+# ── 2026-08-26 事故：generate_content 掛住不回應，超過 Discord 15 分鐘
+# webhook token 效期，interaction.followup.send() 最終 401 失敗 ──────────
+
+
+def test_is_transient_gemini_error_treats_timeout_as_retryable():
+    assert gemini_ai._is_transient_gemini_error(TimeoutError()) is True
+
+
+def test_describe_error_gives_readable_message_for_timeout():
+    # str(TimeoutError()) 通常是空字串，光印 exc 會讓 log 看不出原因
+    msg = gemini_ai._describe_error(TimeoutError())
+    assert "逾時" in msg and str(int(gemini_ai.GEMINI_TIMEOUT_SECONDS)) in msg
+
+
+async def test_generate_treats_hang_as_transient_and_retries(monkeypatch):
+    monkeypatch.setattr(gemini_ai, "GEMINI_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(gemini_ai.asyncio, "sleep", AsyncMock())
+    fake_response = MagicMock()
+    fake_response.text = "逾時重試後成功"
+    calls = {"n": 0}
+
+    async def hang_once_then_succeed(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            await asyncio.Future()  # 第一次掛住不回應
+        return fake_response
+
+    fake_client = MagicMock()
+    fake_client.aio.models.generate_content = AsyncMock(side_effect=hang_once_then_succeed)
+
+    with patch.object(gemini_ai, "_get_client", return_value=fake_client):
+        result = await gemini_ai.morning_brief("context")
+
+    assert result == "逾時重試後成功"
+    assert fake_client.aio.models.generate_content.await_count == 2
+
+
+async def test_generate_gives_up_after_max_retries_on_persistent_hang(monkeypatch):
+    monkeypatch.setattr(gemini_ai, "GEMINI_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(gemini_ai.asyncio, "sleep", AsyncMock())
+    fake_client = MagicMock()
+    fake_client.aio.models.generate_content = AsyncMock(side_effect=_hang_forever)
+
+    with patch.object(gemini_ai, "_get_client", return_value=fake_client):
+        result = await gemini_ai.morning_brief("context")
+
+    assert result.startswith("⚠️")
+    assert fake_client.aio.models.generate_content.await_count == gemini_ai.GEMINI_MAX_RETRIES
+
+
+async def test_translate_screen_query_also_bounded_by_timeout(monkeypatch):
+    """translate_screen_query 有獨立的重試迴圈 (未共用 _generate)，須各自驗證。"""
+    monkeypatch.setattr(gemini_ai, "GEMINI_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(gemini_ai.asyncio, "sleep", AsyncMock())
+    fake_client = MagicMock()
+    fake_client.aio.models.generate_content = AsyncMock(side_effect=_hang_forever)
 
     with patch.object(gemini_ai, "_get_client", return_value=fake_client):
         result = await gemini_ai.translate_screen_query("便宜的股票")

@@ -26,13 +26,31 @@ _client: genai.Client | None = None
 GEMINI_MAX_RETRIES = 3
 GEMINI_BASE_BACKOFF_SECONDS = 2.0
 
+# 2026-08-26 生產環境事故：generate_content 原本沒有逾時，Google 端「高需求」
+# 有時不是快速回 503，而是整個請求掛住不回應 (實測單次掛了 11 分鐘)。所有呼叫端
+# 都在 Discord interaction 裡跑，webhook token 從互動建立起 15 分鐘後失效
+# (Discord 平台硬限制)；掛太久會導致重試迴圈本身安全撐過去了，最後
+# interaction.followup.send() 卻因 token 已過期而 401，使用者什麼都收不到。
+# 加上逾時讓每次嘗試都能「快速失敗」轉入既有重試/退避邏輯，把最差情況
+# (3 次嘗試 + 2 次退避) 壓在 3 分鐘內，對 15 分鐘的視窗留足安全邊際。
+GEMINI_TIMEOUT_SECONDS = 60.0
+
 
 def _is_transient_gemini_error(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):  # 3.11+ 的 asyncio.TimeoutError 即此別名
+        return True
     if isinstance(exc, genai_errors.ServerError):
         return True
     if isinstance(exc, genai_errors.ClientError):
         return getattr(exc, "code", None) == 429
     return False
+
+
+def _describe_error(exc: Exception) -> str:
+    """逾時的 str(exc) 通常是空字串，補上可讀訊息方便看 log 判斷原因。"""
+    if isinstance(exc, TimeoutError):
+        return f"逾時 {GEMINI_TIMEOUT_SECONDS:.0f}s 未回應"
+    return str(exc)
 
 
 NO_NEWS_FALLBACK = (
@@ -187,13 +205,16 @@ async def _generate(
     """
     for attempt in range(GEMINI_MAX_RETRIES):
         try:
-            response = await _get_client().aio.models.generate_content(
-                model=model,
-                contents=context,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.4,
+            response = await asyncio.wait_for(
+                _get_client().aio.models.generate_content(
+                    model=model,
+                    contents=context,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.4,
+                    ),
                 ),
+                timeout=GEMINI_TIMEOUT_SECONDS,
             )
             text = (response.text or "").strip()
             return text or "⚠️ Gemini 回傳空白內容，請稍後再試。"
@@ -201,7 +222,7 @@ async def _generate(
             if _is_transient_gemini_error(exc) and attempt < GEMINI_MAX_RETRIES - 1:
                 sleep_for = GEMINI_BASE_BACKOFF_SECONDS * (2**attempt)
                 logger.warning(
-                    "%s 暫時性錯誤 (%s)，%.1fs 後重試", log_label, exc, sleep_for
+                    "%s 暫時性錯誤 (%s)，%.1fs 後重試", log_label, _describe_error(exc), sleep_for
                 )
                 await asyncio.sleep(sleep_for)
                 continue
@@ -254,15 +275,18 @@ async def translate_screen_query(text: str) -> dict | None:
     """
     for attempt in range(GEMINI_MAX_RETRIES):
         try:
-            response = await _get_client().aio.models.generate_content(
-                model=config.GEMINI_MODEL,
-                contents=text,
-                config=types.GenerateContentConfig(
-                    system_instruction=_translation_system_prompt(),
-                    temperature=0.0,
-                    response_mime_type="application/json",
-                    response_schema=_screen_query_schema(),
+            response = await asyncio.wait_for(
+                _get_client().aio.models.generate_content(
+                    model=config.GEMINI_MODEL,
+                    contents=text,
+                    config=types.GenerateContentConfig(
+                        system_instruction=_translation_system_prompt(),
+                        temperature=0.0,
+                        response_mime_type="application/json",
+                        response_schema=_screen_query_schema(),
+                    ),
                 ),
+                timeout=GEMINI_TIMEOUT_SECONDS,
             )
             raw = json.loads(response.text or "")
             # 記錄「原文 → DSL」供 prompt 調校：翻歪的句子撈出來就是新的 few-shot 素材
@@ -272,7 +296,8 @@ async def translate_screen_query(text: str) -> dict | None:
             if _is_transient_gemini_error(exc) and attempt < GEMINI_MAX_RETRIES - 1:
                 sleep_for = GEMINI_BASE_BACKOFF_SECONDS * (2**attempt)
                 logger.warning(
-                    "Gemini 選股條件翻譯暫時性錯誤 (%s)，%.1fs 後重試", exc, sleep_for
+                    "Gemini 選股條件翻譯暫時性錯誤 (%s)，%.1fs 後重試",
+                    _describe_error(exc), sleep_for,
                 )
                 await asyncio.sleep(sleep_for)
                 continue

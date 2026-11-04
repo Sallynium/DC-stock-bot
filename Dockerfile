@@ -1,4 +1,4 @@
-# StockMaster Bot — Zeabur Docker 常駐部署
+# StockMaster Bot — Railway Docker 常駐部署 (背景 worker，無需對外開 port)
 FROM python:3.12-slim
 
 # 時區為金融交易強依賴 (可由環境變數 TZ 覆寫)

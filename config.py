@@ -35,10 +35,16 @@ SHIOAJI_API_KEY: str = os.getenv("SHIOAJI_API_KEY", "")
 SHIOAJI_SECRET_KEY: str = os.getenv("SHIOAJI_SECRET_KEY", "")
 SHIOAJI_SIMULATION: bool = env_bool("SHIOAJI_SIMULATION", default=True)
 
-# 資料庫連線：Zeabur PostgreSQL；本地開發 fallback 至 SQLite
-DATABASE_URL: str = os.getenv(
-    "DATABASE_URL", "sqlite+aiosqlite:///stockbot.db"
-)
+# 資料庫連線：PostgreSQL (Railway 等平台的附加元件)；本地開發 fallback 至 SQLite。
+# 各平台的 Postgres 附加元件給的 DATABASE_URL 多為標準 libpq scheme
+# (postgres:// 或 postgresql://)，但這裡用 asyncpg driver，需要
+# postgresql+asyncpg:// scheme，故在此正規化，不需手動改環境變數的值。
+_raw_database_url = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///stockbot.db")
+if _raw_database_url.startswith("postgres://"):
+    _raw_database_url = "postgresql+asyncpg://" + _raw_database_url[len("postgres://"):]
+elif _raw_database_url.startswith("postgresql://"):
+    _raw_database_url = "postgresql+asyncpg://" + _raw_database_url[len("postgresql://"):]
+DATABASE_URL: str = _raw_database_url
 
 # Gemini 模型：用 Google 維護的滾動別名而非釘死版本號，避免版本下架時整支程式炸掉
 # (2026-07-16 實測：gemini-2.5-flash/-flash-lite 皆已對新金鑰回 404「不再提供」；

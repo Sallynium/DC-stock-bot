@@ -163,7 +163,9 @@ FinMind 個股級精篩（上限 25-30 檔，`asyncio.Semaphore(3)` 併發閘門
 - Windows 主控台 cp950：印中文的腳本先 `$env:PYTHONIOENCODING='utf-8'`。
 - PowerShell 5.1 沒有 `&&`。
 - 測試慣例：monkeypatch + AsyncMock；模組級快取/單例用 autouse fixture 重置。
-- 部署：Zeabur（Dockerfile 自動偵測），環境變數見 `.env.example`。
+- 部署：Railway（Dockerfile 自動偵測，見 `railway.json`），環境變數見 `.env.example`。
+  原部署在 Zeabur，2026-11 Zeabur 服務終止後搬遷至 Railway；下方第 11 節
+  列出的生產事故教訓（多數在 Zeabur 上發生）仍有效，搬遷不代表這些坑消失。
 - Windows 本機開發：防毒軟體/應用程式控制原則有時會擋原生套件**首次**
   import（numpy、shioaji 都踩過，錯誤訊息像 `DLL load failed` 或「應用
   程式控制原則已封鎖此檔案」）。多半是掃描延遲，重跑一次通常就正常；
